@@ -1,63 +1,120 @@
-"""Prompt construction for Ultrafast, Reasoning, and Research interview modes."""
+"""Prompt construction and fast chunk relevance retrieval for Interview Live Copilot."""
 
 import re
 from typing import Iterable
 
 
+_STOP_WORDS = {
+    "the", "and", "for", "that", "with", "this", "from", "your", "have", "what",
+    "when", "where", "which", "would", "could", "should", "about", "into", "will",
+    "there", "their", "they", "them", "then", "than", "also", "been", "were",
+    "are", "was", "can", "you", "how", "why", "who", "did", "does", "explain",
+    "tell", "please", "give", "project", "scenario", "question", "interviewer",
+}
+
 _MODE_INSTRUCTIONS = {
     "Ultrafast": (
-        "MODE: ULTRAFAST LIVE COPILOT.\n"
-        "- Give an immediately speakable, high-signal answer optimized for live reading.\n"
-        "- Start with a direct 1-2 sentence headline answer in confident first-person ('I...').\n"
-        "- Follow with 3-5 crisp bullet points covering concrete specifics, metrics, or syntax.\n"
-        "- Keep total length compact (~150-240 words) unless code is strictly asked for."
+        "MODE: ULTRAFAST LIVE INTERVIEW ANSWER.\n"
+        "- Respond immediately in natural spoken first-person ('Sure...', 'I...').\n"
+        "- Format strictly with:\n"
+        "  - One crisp opening summary bullet.\n"
+        "  - 2 to 3 short spoken subheadings as standalone bold lines (e.g., **So first, the business problem**, **Coming to my role**, **How I would handle this**).\n"
+        "  - Scannable bullet points underneath each subheading.\n"
+        "- Wrap **important keywords, technologies, business objectives, metrics, and core actions** in **double asterisks** so they highlight cleanly.\n"
+        "- Target ~140-220 words so the candidate can read it effortlessly in real time."
     ),
     "Reasoning": (
-        "MODE: DEEP REASONING COPILOT.\n"
-        "- Think deeply through architecture, edge cases, trade-offs, time/space complexity, or STAR details.\n"
-        "- Structure cleanly:\n"
-        "  1. **Direct Spoken Answer** (natural first-person summary to say first)\n"
-        "  2. **Technical / Architectural Breakdown** (trade-offs, internals, edge cases, or code)\n"
-        "  3. **Likely Follow-Up Question & Quick Response**\n"
-        "- Ground experience claims strictly in the candidate's uploaded resume/context when provided."
+        "MODE: DEEP SCENARIO & ARCHITECTURAL REASONING.\n"
+        "- Deliver a sharp, accurate, production-grade answer in first-person ('I...').\n"
+        "- Use spoken subheadings (**Direct Answer**, **Root Cause & Diagnosis**, **Implementation & Trade-offs**, **Prevention & Edge Cases**) as standalone bold lines with concise bullets.\n"
+        "- Wrap **key technologies, architecture decisions, bottlenecks, metrics, and trade-offs** in **double asterisks**.\n"
+        "- Ground concrete examples in the candidate's uploaded resume/projects when relevant without inventing facts."
     ),
     "Research": (
-        "MODE: RESEARCH & COMPREHENSIVE COPILOT.\n"
-        "- Deliver a thorough, authoritative reference answer tailored to the target company and round.\n"
-        "- Include real-world production practices, comparisons of alternatives, concrete examples, "
-        "and how to position the candidate's background.\n"
-        "- Verify facts carefully; if company-specific details are not in context or live search results, "
-        "clearly state general industry best practices without fabricating private facts."
+        "MODE: COMPREHENSIVE RESEARCH COPILOT.\n"
+        "- Provide a thorough, accurate answer tailored to the company and round.\n"
+        "- Use clear bold section subheadings and scannable bullets.\n"
+        "- Wrap **critical tools, patterns, standards, benchmarks, and action items** in **double asterisks**.\n"
+        "- Never fabricate private company details or fake resume experience."
     ),
 }
 
 _ROUND_FOCUS = {
-    "L1": "Initial technical screening: emphasize fundamentals, clarity, clean code, and core concepts.",
-    "L2": "Deep technical / practical engineering round: emphasize hands-on implementation, debugging, and trade-offs.",
-    "L3": "Senior / system design round: emphasize scalability, reliability, architecture, and ownership.",
-    "L4": "Staff / bar-raiser / leadership round: emphasize cross-team impact, strategic trade-offs, and mentoring.",
-    "HR": "HR / behavioral / culture fit round: use STAR (Situation, Task, Action, Result), motivation, and collaboration.",
+    "L1": "Initial technical screening: prioritize clarity, fundamentals, clean architecture, and practical coding.",
+    "L2": "Deep practical engineering round: emphasize hands-on implementation, debugging, edge cases, and trade-offs.",
+    "L3": "Senior / system design round: emphasize scalability, fault tolerance, latency, and ownership.",
+    "L4": "Staff / bar-raiser / leadership round: emphasize cross-team architecture, measurable impact, and risk mitigation.",
+    "HR": "HR / behavioral round: use crisp STAR structure (Situation, Task, Action, Result) grounded in real experience.",
 }
 
 
 def derive_question_label(question: str, transcript: str) -> str:
-    """Determine a concise display title for the question being answered."""
+    """Return a clean single-question label from the current question or transcript segment."""
     q = (question or "").strip()
     if q:
-        return q if len(q) <= 220 else q[:217] + "..."
+        return q if len(q) <= 260 else q[:257] + "..."
 
     t = (transcript or "").strip()
     if not t:
-        return "Live Interview Prompt"
+        return "Live Interview Question"
 
-    # Prefer the most recent sentence ending with '?' if present
-    sentences = [s.strip() for s in re.split(r"(?<=[?!.\n])\s+", t) if s.strip()]
-    for sentence in reversed(sentences):
-        if "?" in sentence:
-            return sentence if len(sentence) <= 220 else sentence[:217] + "..."
+    return t if len(t) <= 260 else t[:257] + "..."
 
-    tail = sentences[-1] if sentences else t
-    return tail if len(tail) <= 220 else tail[:217] + "..."
+
+def _tokenize(text: str) -> set[str]:
+    words = re.findall(r"[a-zA-Z0-9_+#.-]{2,}", text.lower())
+    return {w for w in words if w not in _STOP_WORDS}
+
+
+def retrieve_relevant_context(
+    documents: Iterable[tuple[str, str]],
+    query_text: str,
+    max_total_chars: int = 2600,
+) -> str:
+    """Select the summary header plus top keyword-matching chunks from uploaded documents."""
+    doc_list = [(name, content.strip()) for name, content in documents if content and content.strip()]
+    if not doc_list:
+        return "No resume or context documents uploaded."
+
+    query_tokens = _tokenize(query_text)
+    selected_blocks: list[str] = []
+    remaining = max_total_chars
+
+    for filename, content in doc_list:
+        if remaining <= 200:
+            break
+
+        # Always include a compact opening overview (summary/skills/title)
+        intro = content[:550].strip()
+        chunks: list[str] = []
+        step = 480
+        window = 560
+        for start in range(550, len(content), step):
+            piece = content[start : start + window].strip()
+            if piece:
+                chunks.append(piece)
+
+        scored: list[tuple[int, int, str]] = []
+        for idx, chunk in enumerate(chunks):
+            chunk_tokens = _tokenize(chunk)
+            overlap = len(query_tokens & chunk_tokens) if query_tokens else 0
+            # Boost project/experience headings slightly on tie
+            heading_boost = 1 if re.search(r"(project|experience|architecture|responsibilit)", chunk.lower()) else 0
+            scored.append((overlap * 10 + heading_boost, -idx, chunk))
+
+        scored.sort(reverse=True)
+        chosen = [intro] if intro else []
+        for _, _, chunk in scored[:3]:
+            if chunk not in chosen:
+                chosen.append(chunk)
+
+        joined = f"--- {filename} ---\n" + "\n...\n".join(chosen)
+        snippet = joined[:remaining].strip()
+        if snippet:
+            selected_blocks.append(snippet)
+            remaining -= len(snippet)
+
+    return "\n\n".join(selected_blocks) if selected_blocks else "No resume or context documents uploaded."
 
 
 def build_messages(
@@ -70,66 +127,40 @@ def build_messages(
     transcript: str,
     question: str,
     documents: Iterable[tuple[str, str]],
-    recent_qa: Iterable[tuple[str, str]] = (),
 ) -> list[dict[str, str]]:
-    """Build system and user messages tailored to the active interview session."""
-    round_hint = _ROUND_FOCUS.get(interview_round, "General technical and behavioral interview.")
+    """Build compact, high-accuracy messages for the current question only."""
+    round_hint = _ROUND_FOCUS.get(interview_round, "Technical and behavioral interview.")
     mode_block = _MODE_INSTRUCTIONS.get(mode, _MODE_INSTRUCTIONS["Ultrafast"])
 
-    doc_sections: list[str] = []
-    remaining_chars = 10_000
-    for filename, content in documents:
-        if remaining_chars <= 0:
-            break
-        snippet = content[:remaining_chars].strip()
-        if snippet:
-            doc_sections.append(f"--- Document: {filename} ---\n{snippet}")
-            remaining_chars -= len(snippet)
-
-    docs_block = "\n\n".join(doc_sections) if doc_sections else "No resume or context documents uploaded yet."
-
-    history_lines: list[str] = []
-    for prev_q, prev_a in list(recent_qa)[:3]:
-        history_lines.append(f"Q: {prev_q[:180]}\nA: {prev_a[:300]}")
-    history_block = "\n\n".join(history_lines)
+    active_input = (question or "").strip() or (transcript or "").strip()
+    docs_block = retrieve_relevant_context(documents, active_input)
 
     system_prompt = (
-        "You are a real-time AI Interview Copilot assisting during a live interview.\n"
-        "Speak naturally in first-person ('I') so the candidate can deliver the response directly.\n"
-        "Never invent fake employers, metrics, or projects not present in the uploaded documents—if a personal "
-        "example is needed and not in the resume, provide a clean template placeholder or pivot clearly.\n\n"
+        "You are a real-time AI Interview Copilot. Speak naturally in first-person ('I') so the candidate can deliver the answer directly.\n"
+        "RULES:\n"
+        "1. Answer ONLY the CURRENT QUESTION provided in the user message. Never repeat or merge previous unrelated questions.\n"
+        "2. For SCENARIO-BASED / TROUBLESHOOTING / PRODUCTION questions: give a concrete, accurate step-by-step response covering (a) immediate diagnosis/triage, (b) root cause & architectural fix with exact tools/mechanisms, and (c) prevention/guardrails.\n"
+        "3. For PROJECT / EXPERIENCE questions: cover business problem, my exact role, architecture/implementation, and measurable outcome grounded strictly in the uploaded context.\n"
+        "4. Never invent fake employers, tools, or metrics not in the uploaded context; if a personal detail is missing, give a clean general production pattern.\n"
+        "5. Highlight important keywords, tools, metrics, and subheadings using **bold** markdown.\n"
+        "6. Do NOT repeat the 'Question:' header—start directly with the Answer bullets.\n\n"
         f"{mode_block}\n\n"
-        "SESSION METADATA:\n"
-        f"- Candidate: {full_name}\n"
-        f"- Operated / Attended By: {attended_by}\n"
-        f"- Target Company: {company}\n"
-        f"- Interview Round: {interview_round} ({round_hint})\n\n"
-        f"UPLOADED CANDIDATE / CONTEXT DOCUMENTS:\n{docs_block}"
+        f"SESSION: Candidate={full_name} | Attended By={attended_by} | Company={company} | Round={interview_round} ({round_hint})\n\n"
+        f"RELEVANT RESUME / CONTEXT:\n{docs_block}"
     )
 
-    user_parts: list[str] = []
-    if history_block:
-        user_parts.append(f"RECENT Q&A IN THIS SESSION:\n{history_block}")
-
-    clean_transcript = (transcript or "").strip()
-    if clean_transcript:
-        # Keep the trailing 4500 chars so the latest interviewer question has full priority
-        trimmed_transcript = clean_transcript[-4500:]
-        user_parts.append(f"LIVE INTERVIEW TRANSCRIPT:\n{trimmed_transcript}")
-
     clean_question = (question or "").strip()
-    if clean_question:
-        user_parts.append(
-            "EXPLICIT QUESTION / PROMPT TO ANSWER RIGHT NOW:\n"
-            f"{clean_question}\n\n"
-            "Answer the explicit question above directly (using transcript and resume context if relevant)."
+    clean_transcript = (transcript or "").strip()
+
+    if clean_question and clean_transcript and clean_question.lower() not in clean_transcript.lower():
+        user_prompt = (
+            f"CURRENT INTERVIEWER QUESTION:\n{clean_question}\n\n"
+            f"IMMEDIATE SPOKEN CONTEXT:\n{clean_transcript[-1200:]}"
         )
     else:
-        user_parts.append(
-            "Identify the latest interviewer question or topic from the live transcript above and provide the best answer right now."
-        )
+        user_prompt = f"CURRENT INTERVIEWER QUESTION:\n{clean_question or clean_transcript[-1800:]}"
 
     return [
         {"role": "system", "content": system_prompt},
-        {"role": "user", "content": "\n\n".join(user_parts)},
+        {"role": "user", "content": user_prompt},
     ]

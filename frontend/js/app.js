@@ -1,8 +1,7 @@
 import { apiFetch, getToken, setToken, streamAnswerSSE } from "./api.js";
 import { AudioCaptureManager } from "./audio.js";
-import { renderMarkdown } from "./markdown.js";
+import { renderHighlightedQuestionHtml, renderMarkdown } from "./markdown.js";
 
-const ACTIVE_SESSION_KEY = "ilc_active_interview_id";
 const MODE_KEY = "ilc_mode";
 
 const state = {
@@ -14,10 +13,16 @@ const state = {
   isRecording: false,
   transcriptSaveTimer: null,
   activeAbortController: null,
-  pendingUploads: 0,
+  // Strict per-question isolation + full session transcript for Stop download
+  archivedTranscript: "",
+  lastAnsweredText: "",
+  pendingClearOnNextSpeech: false,
+  // Single-card pagination state (oldest -> newest; ◀ ▶ arrows navigate)
+  answers: [],
+  activeAnswerIndex: -1,
+  interimCaption: "",
 };
 
-// DOM References
 const els = {
   toastContainer: document.getElementById("toastContainer"),
   loginOverlay: document.getElementById("loginOverlay"),
@@ -56,13 +61,18 @@ const els = {
 
   transcriptBox: document.getElementById("transcriptBox"),
   transcribingIndicator: document.getElementById("transcribingIndicator"),
+  transcribingText: document.getElementById("transcribingText"),
   clearTranscriptBtn: document.getElementById("clearTranscriptBtn"),
   createAnswerBtn: document.getElementById("createAnswerBtn"),
   questionBox: document.getElementById("questionBox"),
   searchQuestionBtn: document.getElementById("searchQuestionBtn"),
 
   sessionContextPills: document.getElementById("sessionContextPills"),
-  answersFeed: document.getElementById("answersFeed"),
+  answerStage: document.getElementById("answerStage"),
+  prevAnswerBtn: document.getElementById("prevAnswerBtn"),
+  nextAnswerBtn: document.getElementById("nextAnswerBtn"),
+  answerMetaBar: document.getElementById("answerMetaBar"),
+  answerStageBody: document.getElementById("answerStageBody"),
   openNewInterviewBtn: document.getElementById("openNewInterviewBtn"),
   openHistoryBtn: document.getElementById("openHistoryBtn"),
 
@@ -77,9 +87,7 @@ function showToast(message, isError = false) {
   toast.className = `toast${isError ? " error" : ""}`;
   toast.textContent = message;
   els.toastContainer.appendChild(toast);
-  setTimeout(() => {
-    toast.remove();
-  }, 4200);
+  setTimeout(() => toast.remove(), 4200);
 }
 
 function formatMMSS(totalSeconds) {
@@ -93,20 +101,67 @@ function escapeText(str) {
   return String(str || "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 // =========================================================
-// Audio Capture & Transcription
+// Full Session Transcript Tracking & Isolation
+// =========================================================
+
+function archiveSegment(segment) {
+  const clean = (segment || "").trim();
+  if (!clean) return;
+  if (!state.archivedTranscript) {
+    state.archivedTranscript = clean;
+    return;
+  }
+  if (state.archivedTranscript.endsWith(clean)) return;
+  state.archivedTranscript = `${state.archivedTranscript}\n\n${clean}`;
+}
+
+function buildFullTranscript() {
+  const live = els.transcriptBox.value.trim();
+  if (!live) return state.archivedTranscript;
+  if (!state.archivedTranscript) return live;
+  if (state.archivedTranscript.endsWith(live)) return state.archivedTranscript;
+  return `${state.archivedTranscript}\n\n${live}`;
+}
+
+function archiveCurrentBoxAndPrepareNext() {
+  const current = els.transcriptBox.value.trim();
+  if (current) {
+    archiveSegment(current);
+    state.lastAnsweredText = current;
+  }
+  state.pendingClearOnNextSpeech = true;
+}
+
+// =========================================================
+// Audio Capture & Fast Whisper Transcription
 // =========================================================
 
 let inFlightTranscriptions = 0;
 
 function updateTranscribingIndicator() {
-  els.transcribingIndicator.classList.toggle("hidden", inFlightTranscriptions <= 0);
+  const show = inFlightTranscriptions > 0 || Boolean(state.interimCaption);
+  els.transcribingIndicator.classList.toggle("hidden", !show);
+  if (state.interimCaption) {
+    const preview =
+      state.interimCaption.length > 52
+        ? "..." + state.interimCaption.slice(-49)
+        : state.interimCaption;
+    els.transcribingText.textContent = preview;
+  } else if (inFlightTranscriptions > 0) {
+    els.transcribingText.textContent = "Transcribing...";
+  }
 }
 
 const audioManager = new AudioCaptureManager({
+  onInterim: (interim) => {
+    state.interimCaption = interim;
+    updateTranscribingIndicator();
+  },
   onChunk: async (wavBlob) => {
     inFlightTranscriptions += 1;
     updateTranscribingIndicator();
@@ -140,6 +195,11 @@ const audioManager = new AudioCaptureManager({
 });
 
 function appendTranscriptText(text) {
+  if (state.pendingClearOnNextSpeech) {
+    archiveSegment(els.transcriptBox.value);
+    els.transcriptBox.value = "";
+    state.pendingClearOnNextSpeech = false;
+  }
   const current = els.transcriptBox.value;
   const separator = current && !current.endsWith("\n") && !current.endsWith(" ") ? " " : "";
   els.transcriptBox.value = current + separator + text;
@@ -179,6 +239,47 @@ function syncTimerUI() {
     els.startBtnLabel.textContent = "Start";
     stopTimerLoop();
   }
+}
+
+async function waitForInFlightTranscriptions(maxWaitMs = 1500) {
+  const deadline = performance.now() + maxWaitMs;
+  while (inFlightTranscriptions > 0 && performance.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 80));
+  }
+}
+
+async function downloadCurrentTranscript() {
+  const s = state.activeInterview;
+  const fullText = buildFullTranscript();
+  if (s && getToken()) {
+    try {
+      await persistSessionState();
+      const exportTxt = await apiFetch(`/api/interviews/${s.id}/export`);
+      triggerTextDownload(
+        exportTxt,
+        `transcript_${s.full_name}_${s.company}_${s.interview_round}.txt`
+      );
+      return;
+    } catch {
+      // Fallback to local transcript export if offline
+    }
+  }
+  const safeBody = fullText || "(No transcript recorded)";
+  const name = s ? `${s.full_name}_${s.company}_${s.interview_round}` : "session";
+  triggerTextDownload(safeBody, `transcript_${name}.txt`);
+}
+
+function triggerTextDownload(content, rawFilename) {
+  const safeName = rawFilename.replace(/[^a-zA-Z0-9._-]+/g, "_");
+  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = safeName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // =========================================================
@@ -242,48 +343,48 @@ els.demoLoginBtn.addEventListener("click", async () => {
   }
 });
 
-async function onSignedIn(authData) {
+function resetWorkspaceView() {
+  audioManager.stopAll();
+  stopTimerLoop();
+  state.activeInterview = null;
+  state.elapsedSeconds = 0;
+  state.archivedTranscript = "";
+  state.lastAnsweredText = "";
+  state.pendingClearOnNextSpeech = false;
+  state.answers = [];
+  state.activeAnswerIndex = -1;
+  state.interimCaption = "";
+
+  els.transcriptBox.value = "";
+  els.questionBox.value = "";
+  els.sessionContextPills.innerHTML = "";
+  els.uploadCountBadge.classList.add("hidden");
+  els.historyDrawerBackdrop.classList.add("hidden");
+  syncTimerUI();
+  renderActiveAnswerStage();
+}
+
+function onSignedIn(authData) {
   setToken(authData.access_token);
   state.user = authData.user;
   els.loginOverlay.classList.add("hidden");
   els.authPassword.value = "";
-
-  // Open Start Interview modal right after login unless resuming saved session
-  const savedId = localStorage.getItem(ACTIVE_SESSION_KEY);
-  if (savedId) {
-    try {
-      const detail = await apiFetch(`/api/interviews/${savedId}`);
-      applyInterviewSession(detail);
-      return;
-    } catch {
-      localStorage.removeItem(ACTIVE_SESSION_KEY);
-    }
-  }
+  // Always start fresh on login (never auto-load prior session history)
+  resetWorkspaceView();
   openStartInterviewModal();
 }
 
 els.logoutBtn.addEventListener("click", async () => {
   await persistSessionState();
-  audioManager.stopAll();
-  stopTimerLoop();
   setToken("");
-  localStorage.removeItem(ACTIVE_SESSION_KEY);
   state.user = null;
-  state.activeInterview = null;
-  state.elapsedSeconds = 0;
-  els.transcriptBox.value = "";
-  els.questionBox.value = "";
-  els.answersFeed.innerHTML = "";
-  els.sessionContextPills.innerHTML = "";
-  els.uploadCountBadge.classList.add("hidden");
+  resetWorkspaceView();
   els.startInterviewOverlay.classList.add("hidden");
-  els.historyDrawerBackdrop.classList.add("hidden");
-  syncTimerUI();
   els.loginOverlay.classList.remove("hidden");
 });
 
 // =========================================================
-// Start Interview Modal (Images 1 & 3)
+// Start Interview Modal
 // =========================================================
 
 function openStartInterviewModal() {
@@ -323,7 +424,7 @@ els.startInterviewForm.addEventListener("submit", async (e) => {
         interview_round: round,
       }),
     });
-    applyInterviewSession(detail);
+    applyInterviewSession(detail, { includeAnswers: false });
     els.startInterviewOverlay.classList.add("hidden");
     els.startInterviewForm.reset();
     showToast(`Session started: ${detail.full_name} @ ${detail.company} (${detail.interview_round})`);
@@ -346,22 +447,42 @@ async function ensureActiveSession() {
       interview_round: "L1",
     }),
   });
-  applyInterviewSession(detail);
+  applyInterviewSession(detail, { includeAnswers: false });
   return detail;
 }
 
-function applyInterviewSession(detail) {
+function applyInterviewSession(detail, { includeAnswers = true } = {}) {
   audioManager.stopAll();
   stopTimerLoop();
   state.activeInterview = detail;
   state.elapsedSeconds = detail.duration_seconds || 0;
-  localStorage.setItem(ACTIVE_SESSION_KEY, detail.id);
+  state.archivedTranscript = detail.transcript || "";
+  state.lastAnsweredText = "";
+  state.pendingClearOnNextSpeech = false;
 
   els.transcriptBox.value = detail.transcript || "";
   els.questionBox.value = "";
   syncTimerUI();
   renderContextPills();
-  renderSavedAnswers(detail.answers || []);
+
+  if (includeAnswers && Array.isArray(detail.answers) && detail.answers.length) {
+    // Backend returns newest-first; store oldest->newest for intuitive ◀ ▶ navigation
+    state.answers = [...detail.answers].reverse().map((a) => ({
+      question: a.question,
+      mode: a.mode,
+      modelUsed: a.model_used,
+      latencyMs: a.latency_ms,
+      reasoningText: a.reasoning_text,
+      answerText: a.answer_text,
+      streaming: false,
+      errorMsg: "",
+    }));
+    state.activeAnswerIndex = state.answers.length - 1;
+  } else {
+    state.answers = [];
+    state.activeAnswerIndex = -1;
+  }
+  renderActiveAnswerStage();
 }
 
 function renderContextPills() {
@@ -417,7 +538,7 @@ async function persistSessionState() {
     await apiFetch(`/api/interviews/${state.activeInterview.id}`, {
       method: "PATCH",
       body: JSON.stringify({
-        transcript: els.transcriptBox.value,
+        transcript: buildFullTranscript(),
         duration_seconds: state.elapsedSeconds,
       }),
     });
@@ -433,18 +554,31 @@ function scheduleSessionSync() {
   }, 900);
 }
 
-els.transcriptBox.addEventListener("input", scheduleSessionSync);
+els.transcriptBox.addEventListener("input", () => {
+  if (state.pendingClearOnNextSpeech && state.lastAnsweredText) {
+    const val = els.transcriptBox.value;
+    if (val.startsWith(state.lastAnsweredText) && val.length > state.lastAnsweredText.length) {
+      const added = val.slice(state.lastAnsweredText.length).trimStart();
+      if (added) {
+        archiveSegment(state.lastAnsweredText);
+        els.transcriptBox.value = added;
+      }
+    }
+  }
+  state.pendingClearOnNextSpeech = false;
+  scheduleSessionSync();
+});
 
 els.clearTranscriptBtn.addEventListener("click", async () => {
+  archiveSegment(els.transcriptBox.value);
   els.transcriptBox.value = "";
-  if (state.activeInterview) {
-    state.activeInterview.transcript = "";
-    await persistSessionState();
-  }
+  state.lastAnsweredText = "";
+  state.pendingClearOnNextSpeech = false;
+  await persistSessionState();
 });
 
 // =========================================================
-// Toolbar Buttons (Start/Timer, Upload, Mode, Screen Audio)
+// Toolbar Buttons (Start/Stop+Download, Upload, Mode, Screen Audio)
 // =========================================================
 
 els.startTimerBtn.addEventListener("click", async () => {
@@ -453,7 +587,9 @@ els.startTimerBtn.addEventListener("click", async () => {
   }
   if (state.isRecording) {
     audioManager.stopRecording();
-    await persistSessionState();
+    await waitForInFlightTranscriptions();
+    await downloadCurrentTranscript();
+    showToast("Stopped recording — transcript downloaded");
   } else {
     await audioManager.startRecording();
   }
@@ -504,137 +640,132 @@ els.modeSelect.addEventListener("change", () => {
 });
 
 // =========================================================
-// Answer Generation & Streaming Cards
+// Single-Card Pagination (◀ ▶) & Answer Stage Rendering
 // =========================================================
 
-function renderSavedAnswers(answers) {
-  els.answersFeed.innerHTML = "";
-  for (const ans of answers) {
-    const card = buildAnswerCard({
-      question: ans.question,
-      mode: ans.mode,
-      modelUsed: ans.model_used,
-      latencyMs: ans.latency_ms,
-      reasoningText: ans.reasoning_text,
-      answerText: ans.answer_text,
-      streaming: false,
-    });
-    els.answersFeed.appendChild(card.root);
-  }
+let renderRafId = null;
+
+function scheduleActiveStageRender() {
+  if (renderRafId !== null) return;
+  renderRafId = requestAnimationFrame(() => {
+    renderRafId = null;
+    renderActiveAnswerStage();
+  });
 }
 
-function buildAnswerCard({
-  question,
-  mode,
-  modelUsed = "",
-  latencyMs = null,
-  reasoningText = "",
-  answerText = "",
-  streaming = true,
-}) {
-  const root = document.createElement("article");
-  root.className = "answer-card";
-
-  const modeClass = mode.toLowerCase();
-  root.innerHTML = `
-    <div class="answer-card-header">
-      <h3 class="answer-question-title">${escapeText(question)}</h3>
-      <div class="answer-meta-row">
-        <span class="mode-badge ${modeClass}">${escapeText(mode)}</span>
-        <span class="meta-pill model-pill">${escapeText(modelUsed || "Groq")}</span>
-        <span class="meta-pill latency-pill ${latencyMs === null ? "hidden" : ""}">${latencyMs ?? 0} ms</span>
-        <button type="button" class="copy-btn answer-copy-btn">Copy</button>
-      </div>
-    </div>
-    <details class="reasoning-details ${reasoningText ? "" : "hidden"}">
-      <summary>Reasoning Trace</summary>
-      <div class="reasoning-body">${escapeText(reasoningText)}</div>
-    </details>
-    <div class="answer-markdown ${streaming ? "streaming-cursor" : ""}"></div>
-  `;
-
-  const titleEl = root.querySelector(".answer-question-title");
-  const modelEl = root.querySelector(".model-pill");
-  const latencyEl = root.querySelector(".latency-pill");
-  const reasoningDetails = root.querySelector(".reasoning-details");
-  const reasoningBody = root.querySelector(".reasoning-body");
-  const markdownEl = root.querySelector(".answer-markdown");
-  const copyBtn = root.querySelector(".answer-copy-btn");
-
-  let rawAnswer = answerText;
-  let rawReasoning = reasoningText;
-
-  const paintAnswer = () => {
-    markdownEl.innerHTML = renderMarkdown(rawAnswer);
-    markdownEl.querySelectorAll(".code-copy-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const codeText = btn.closest(".code-block-wrap")?.querySelector("code")?.textContent || "";
-        navigator.clipboard.writeText(codeText);
-        btn.textContent = "Copied";
-        setTimeout(() => {
-          btn.textContent = "Copy";
-        }, 1400);
-      });
-    });
-  };
-
-  if (rawAnswer) {
-    paintAnswer();
+function renderActiveAnswerStage() {
+  const total = state.answers.length;
+  if (total === 0 || state.activeAnswerIndex < 0 || state.activeAnswerIndex >= total) {
+    els.answerStage.classList.add("hidden");
+    els.answerStageBody.innerHTML = "";
+    els.answerMetaBar.innerHTML = "";
+    return;
   }
 
-  copyBtn.addEventListener("click", () => {
-    navigator.clipboard.writeText(rawAnswer);
+  els.answerStage.classList.remove("hidden");
+  const idx = state.activeAnswerIndex;
+  const item = state.answers[idx];
+
+  els.prevAnswerBtn.disabled = idx <= 0;
+  els.nextAnswerBtn.disabled = idx >= total - 1;
+
+  // Top-right subtle metadata + Copy
+  const modeClass = (item.mode || "Ultrafast").toLowerCase();
+  els.answerMetaBar.innerHTML = `
+    <span class="meta-pill">${idx + 1} / ${total}</span>
+    <span class="mode-badge ${modeClass}">${escapeText(item.mode)}</span>
+    ${item.modelUsed ? `<span class="meta-pill">${escapeText(item.modelUsed)}</span>` : ""}
+    ${item.latencyMs !== null && item.latencyMs !== undefined ? `<span class="meta-pill">${item.latencyMs} ms</span>` : ""}
+    <button type="button" id="stageCopyBtn" class="copy-btn">Copy</button>
+  `;
+
+  const copyBtn = document.getElementById("stageCopyBtn");
+  copyBtn?.addEventListener("click", () => {
+    navigator.clipboard.writeText(item.answerText || "");
     copyBtn.textContent = "Copied";
     setTimeout(() => {
       copyBtn.textContent = "Copy";
     }, 1400);
   });
 
-  return {
-    root,
-    setMeta({ question: q, model }) {
-      if (q) titleEl.textContent = q;
-      if (model) modelEl.textContent = model;
-    },
-    appendReasoning(txt) {
-      rawReasoning += txt;
-      reasoningDetails.classList.remove("hidden");
-      reasoningBody.textContent = rawReasoning;
-    },
-    appendAnswer(txt) {
-      rawAnswer += txt;
-      paintAnswer();
-    },
-    finish({ latencyMs: ms, answerText: finalAnswer }) {
-      markdownEl.classList.remove("streaming-cursor");
-      if (finalAnswer) {
-        rawAnswer = finalAnswer;
-        paintAnswer();
-      }
-      if (typeof ms === "number") {
-        latencyEl.textContent = `${ms} ms`;
-        latencyEl.classList.remove("hidden");
-      }
-    },
-    fail(errMsg) {
-      markdownEl.classList.remove("streaming-cursor");
-      markdownEl.innerHTML = `<p style="color:#ff8a90;">${escapeText(errMsg)}</p>`;
-    },
-  };
+  // Body matching Question: / Answer: screenshot format
+  const reasoningBlock = item.reasoningText
+    ? `<details class="reasoning-details">
+         <summary>Reasoning Trace</summary>
+         <div class="reasoning-body">${escapeText(item.reasoningText)}</div>
+       </details>`
+    : "";
+
+  let answerHtml = "";
+  if (item.errorMsg) {
+    answerHtml = `<p style="color:#ff8a90;">${escapeText(item.errorMsg)}</p>`;
+  } else if (item.answerText) {
+    answerHtml = renderMarkdown(item.answerText);
+  } else if (item.streaming) {
+    answerHtml = `<p style="color:#8f9bb8;">Generating answer...</p>`;
+  }
+
+  els.answerStageBody.innerHTML = `
+    <h2 class="qa-section-heading">Question:</h2>
+    <ul class="qa-question-list">
+      <li>${renderHighlightedQuestionHtml(item.question)}</li>
+    </ul>
+    <h2 class="qa-section-heading">Answer:</h2>
+    ${reasoningBlock}
+    <div class="answer-markdown ${item.streaming ? "streaming-cursor" : ""}">${answerHtml}</div>
+  `;
+
+  els.answerStageBody.querySelectorAll(".code-copy-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const codeText = btn.closest(".code-block-wrap")?.querySelector("code")?.textContent || "";
+      navigator.clipboard.writeText(codeText);
+      btn.textContent = "Copied";
+      setTimeout(() => {
+        btn.textContent = "Copy";
+      }, 1400);
+    });
+  });
 }
 
-async function generateAnswer(source) {
-  const transcript = els.transcriptBox.value.trim();
-  const question = els.questionBox.value.trim();
-
-  if (source === "question" && !question && !transcript) {
-    showToast("Type or paste a question first.", true);
-    els.questionBox.focus();
-    return;
+els.prevAnswerBtn.addEventListener("click", () => {
+  if (state.activeAnswerIndex > 0) {
+    state.activeAnswerIndex -= 1;
+    renderActiveAnswerStage();
   }
-  if (!transcript && !question) {
-    showToast("Speak, capture audio, or type a question before creating an answer.", true);
-    return;
+});
+
+els.nextAnswerBtn.addEventListener("click", () => {
+  if (state.activeAnswerIndex < state.answers.length - 1) {
+    state.activeAnswerIndex += 1;
+    renderActiveAnswerStage();
+  }
+});
+
+// =========================================================
+// Streaming Answer Generation (Isolated Per Question)
+// =========================================================
+
+async function generateAnswer(source) {
+  const questionInput = els.questionBox.value.trim();
+  const boxTranscript = els.transcriptBox.value.trim();
+
+  let currentTranscriptSegment = "";
+  if (source === "question") {
+    if (!questionInput && !boxTranscript) {
+      showToast("Type or paste a question first.", true);
+      els.questionBox.focus();
+      return;
+    }
+    currentTranscriptSegment = boxTranscript;
+  } else {
+    currentTranscriptSegment = boxTranscript || state.lastAnsweredText;
+    if (!currentTranscriptSegment && !questionInput) {
+      showToast("Speak, capture audio, or type a question before creating an answer.", true);
+      return;
+    }
+    if (boxTranscript) {
+      archiveCurrentBoxAndPrepareNext();
+    }
   }
 
   if (state.activeAbortController) {
@@ -645,14 +776,21 @@ async function generateAnswer(source) {
 
   const session = await ensureActiveSession();
   const mode = els.modeSelect.value || "Ultrafast";
-  const initialLabel = question || "Analyzing live interview transcript...";
+  const initialLabel = questionInput || currentTranscriptSegment || "Live Interview Question";
 
-  const card = buildAnswerCard({
+  const answerEntry = {
     question: initialLabel,
     mode,
+    modelUsed: "",
+    latencyMs: null,
+    reasoningText: "",
+    answerText: "",
     streaming: true,
-  });
-  els.answersFeed.prepend(card.root);
+    errorMsg: "",
+  };
+  state.answers.push(answerEntry);
+  state.activeAnswerIndex = state.answers.length - 1;
+  renderActiveAnswerStage();
 
   els.createAnswerBtn.disabled = true;
   els.searchQuestionBtn.disabled = true;
@@ -662,36 +800,57 @@ async function generateAnswer(source) {
       {
         interview_id: session.id,
         mode,
-        transcript: els.transcriptBox.value,
-        question: els.questionBox.value,
+        transcript: currentTranscriptSegment,
+        full_transcript: buildFullTranscript(),
+        question: questionInput,
         source,
       },
       {
-        onMeta: (meta) => card.setMeta(meta),
-        onReasoning: ({ text }) => card.appendReasoning(text),
-        onDelta: ({ text }) => card.appendAnswer(text),
+        onMeta: (meta) => {
+          if (meta.question) answerEntry.question = meta.question;
+          if (meta.model) answerEntry.modelUsed = meta.model;
+          scheduleActiveStageRender();
+        },
+        onReasoning: ({ text }) => {
+          answerEntry.reasoningText += text;
+          scheduleActiveStageRender();
+        },
+        onDelta: ({ text }) => {
+          answerEntry.answerText += text;
+          scheduleActiveStageRender();
+        },
         onSaved: (saved) => {
-          card.finish({ latencyMs: saved.latency_ms, answerText: saved.answer_text });
+          answerEntry.streaming = false;
+          answerEntry.latencyMs = saved.latency_ms;
+          answerEntry.answerText = saved.answer_text;
+          answerEntry.modelUsed = saved.model_used;
+          answerEntry.question = saved.question;
+          renderActiveAnswerStage();
           if (state.activeInterview) {
             state.activeInterview.answers = [saved, ...(state.activeInterview.answers || [])];
           }
         },
         onError: ({ detail }) => {
-          card.fail(detail || "Answer generation failed.");
-          showToast(detail || "Answer generation failed.", true);
+          answerEntry.streaming = false;
+          answerEntry.errorMsg = detail || "Answer generation failed.";
+          renderActiveAnswerStage();
+          showToast(answerEntry.errorMsg, true);
         },
       },
       abortController.signal
     );
   } catch (err) {
     if (err.name !== "AbortError") {
-      card.fail(err.message || "Connection interrupted.");
-      showToast(err.message || "Failed to generate answer.", true);
+      answerEntry.streaming = false;
+      answerEntry.errorMsg = err.message || "Connection interrupted.";
+      renderActiveAnswerStage();
+      showToast(answerEntry.errorMsg, true);
     }
   } finally {
     if (state.activeAbortController === abortController) {
       state.activeAbortController = null;
     }
+    answerEntry.streaming = false;
     els.createAnswerBtn.disabled = false;
     els.searchQuestionBtn.disabled = false;
   }
@@ -707,7 +866,7 @@ els.questionBox.addEventListener("keydown", (e) => {
 });
 
 // =========================================================
-// Saved Session History Drawer
+// Saved Session History Drawer (On-Demand Only)
 // =========================================================
 
 async function loadHistoryList(query = "") {
@@ -751,7 +910,7 @@ async function loadHistoryList(query = "") {
       card.querySelector(".open-btn").addEventListener("click", async () => {
         try {
           const detail = await apiFetch(`/api/interviews/${item.id}`);
-          applyInterviewSession(detail);
+          applyInterviewSession(detail, { includeAnswers: true });
           els.historyDrawerBackdrop.classList.add("hidden");
         } catch (err) {
           showToast(err.message, true);
@@ -761,13 +920,7 @@ async function loadHistoryList(query = "") {
       card.querySelector(".export-btn").addEventListener("click", async () => {
         try {
           const txt = await apiFetch(`/api/interviews/${item.id}/export`);
-          const blob = new Blob([txt], { type: "text/plain;charset=utf-8" });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement("a");
-          a.href = url;
-          a.download = `interview_${item.full_name}_${item.company}_${item.interview_round}.txt`;
-          a.click();
-          URL.revokeObjectURL(url);
+          triggerTextDownload(txt, `interview_${item.full_name}_${item.company}_${item.interview_round}.txt`);
         } catch (err) {
           showToast(err.message, true);
         }
@@ -777,11 +930,7 @@ async function loadHistoryList(query = "") {
         try {
           await apiFetch(`/api/interviews/${item.id}`, { method: "DELETE" });
           if (state.activeInterview?.id === item.id) {
-            state.activeInterview = null;
-            localStorage.removeItem(ACTIVE_SESSION_KEY);
-            els.transcriptBox.value = "";
-            els.answersFeed.innerHTML = "";
-            renderContextPills();
+            resetWorkspaceView();
           }
           await loadHistoryList(els.historySearchInput.value.trim());
           showToast("Session deleted");
@@ -839,16 +988,8 @@ async function initApp() {
 
   try {
     state.user = await apiFetch("/api/auth/me");
-    const savedId = localStorage.getItem(ACTIVE_SESSION_KEY);
-    if (savedId) {
-      try {
-        const detail = await apiFetch(`/api/interviews/${savedId}`);
-        applyInterviewSession(detail);
-        return;
-      } catch {
-        localStorage.removeItem(ACTIVE_SESSION_KEY);
-      }
-    }
+    // Always open cleanly into Start Interview without reloading prior history
+    resetWorkspaceView();
     openStartInterviewModal();
   } catch {
     setToken("");

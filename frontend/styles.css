@@ -522,6 +522,7 @@ body {
 .right-panel {
   flex: 1;
   min-width: 0;
+  max-height: calc(100vh - 28px);
   display: flex;
   flex-direction: column;
 }
@@ -600,38 +601,78 @@ body {
   background: rgba(56, 182, 255, 0.08);
 }
 
-/* Answers Feed */
-.answers-feed {
+/* Single Answer Stage (Matches reference screenshot with ◀ ▶ arrows, blue headers, yellow keywords) */
+.answer-stage {
+  flex: 1;
+  background: var(--bg-navy);
+  border: 1.5px solid var(--border-blue);
+  border-radius: 10px;
+  padding: 12px 20px 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding-bottom: 24px;
+  overflow-y: auto;
 }
 
-.answer-card {
-  background: #1a203b;
-  border: 1px solid rgba(47, 134, 228, 0.35);
-  border-radius: 10px;
-  padding: 16px 20px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
-}
-
-.answer-card-header {
+.answer-stage-topbar {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 12px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  margin-bottom: 10px;
 }
 
-.answer-question-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: #ffffff;
-  line-height: 1.4;
+.answer-nav-arrows {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nav-arrow-btn {
+  border: none;
+  background: transparent;
+  color: #e6eeff;
+  font-size: 13px;
+  line-height: 1;
+  padding: 4px 5px;
+  cursor: pointer;
+  border-radius: 4px;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.nav-arrow-btn:hover:not(:disabled) {
+  color: var(--sky-blue);
+  background: rgba(56, 182, 255, 0.1);
+}
+
+.nav-arrow-btn:disabled {
+  color: #4f5872;
+  cursor: default;
+}
+
+.answer-stage-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.qa-section-heading {
+  margin: 4px 0 8px;
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--sky-blue);
+  letter-spacing: -0.01em;
+}
+
+.qa-question-list {
+  margin: 0 0 14px 20px;
+  padding: 0;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: #eef3ff;
+}
+
+.qa-question-list strong {
+  color: #f4c44e;
+  font-weight: 700;
 }
 
 .answer-meta-row {
@@ -715,24 +756,31 @@ body {
 /* Markdown Typography inside Answer Body */
 .answer-markdown {
   font-size: 14.5px;
-  line-height: 1.65;
-  color: #e9efff;
+  line-height: 1.62;
+  color: #eef3ff;
 }
 
 .answer-markdown h1,
 .answer-markdown h2,
 .answer-markdown h3 {
   margin: 14px 0 8px;
-  color: #ffffff;
+  color: #f4c44e;
   font-weight: 700;
 }
 
-.answer-markdown h1 { font-size: 18px; }
-.answer-markdown h2 { font-size: 16px; }
-.answer-markdown h3 { font-size: 15px; color: #80d4ff; }
+.answer-markdown h1 { font-size: 17px; }
+.answer-markdown h2 { font-size: 15.5px; }
+.answer-markdown h3 { font-size: 14.5px; }
 
 .answer-markdown p {
-  margin: 0 0 10px;
+  margin: 0 0 9px;
+}
+
+.answer-markdown p.spoken-subheading {
+  margin: 13px 0 7px;
+  font-size: 15px;
+  font-weight: 700;
+  color: #f4c44e;
 }
 
 .answer-markdown hr {
@@ -743,16 +791,17 @@ body {
 
 .answer-markdown ul,
 .answer-markdown ol {
-  margin: 6px 0 12px 20px;
+  margin: 4px 0 11px 20px;
   padding: 0;
 }
 
 .answer-markdown li {
-  margin-bottom: 5px;
+  margin-bottom: 6px;
 }
 
 .answer-markdown strong {
-  color: #ffffff;
+  color: #f4c44e;
+  font-weight: 700;
 }
 
 .answer-markdown code {

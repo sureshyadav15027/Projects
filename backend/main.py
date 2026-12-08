@@ -13,15 +13,21 @@ from backend.database import init_db
 from backend.routers.auth_router import router as auth_router
 from backend.routers.copilot_router import router as copilot_router
 from backend.routers.interview_router import router as interview_router
+from backend.services.groq_client import groq_client
 
 FRONTEND_DIR = BASE_DIR / "frontend"
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Initialize SQLite tables on application startup."""
+    """Initialize SQLite tables and pre-warm Groq client on startup."""
     init_db()
+    try:
+        await groq_client.warmup()
+    except Exception:
+        pass
     yield
+    await groq_client.close()
 
 
 def create_app() -> FastAPI:

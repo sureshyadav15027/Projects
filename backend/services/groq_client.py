@@ -1,4 +1,4 @@
-"""Groq API client with live model discovery, streaming chat, reasoning extraction, and Whisper STT."""
+"""Groq API client with persistent HTTP keep-alive pooling, fast model selection, streaming chat, and Whisper STT."""
 
 import json
 import re
@@ -13,9 +13,9 @@ from backend.config import get_settings
 
 _MODE_CANDIDATES: dict[str, list[str]] = {
     "Ultrafast": [
+        "qwen/qwen3.8-27b",
         "openai/gpt-oss-20b",
         "llama-3.1-8b-instant",
-        "meta-llama/llama-4-scout-17b-16e-instruct",
         "llama-3.3-70b-versatile",
     ],
     "Reasoning": [
@@ -26,8 +26,8 @@ _MODE_CANDIDATES: dict[str, list[str]] = {
         "llama-3.3-70b-versatile",
     ],
     "Research": [
-        "groq/compound",
         "openai/gpt-oss-120b",
+        "groq/compound",
         "meta-llama/llama-4-maverick-17b-128e-instruct",
         "llama-3.3-70b-versatile",
     ],
@@ -38,7 +38,6 @@ _WHISPER_CANDIDATES = [
     "whisper-large-v3",
 ]
 
-# Common Whisper hallucinations emitted on near-silent chunks
 _HALLUCINATIONS = {
     "thank you.",
     "thank you",
@@ -68,12 +67,33 @@ class StreamEvent:
 
 
 class GroqClient:
-    """Async Groq client managing model discovery, streaming chat, and audio transcription."""
+    """Async Groq client using persistent HTTP pooling for low-latency STT and streaming answers."""
 
     def __init__(self) -> None:
         self._cached_models: list[str] = []
         self._cache_ts: float = 0.0
         self._cache_ttl: float = 600.0
+        self._http_client: httpx.AsyncClient | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = httpx.AsyncClient(
+                timeout=httpx.Timeout(60.0, connect=10.0),
+                limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+            )
+        return self._http_client
+
+    async def warmup(self) -> None:
+        """Pre-warm TLS connection pool and model catalog on server startup."""
+        settings = get_settings()
+        if settings.has_groq_key:
+            await self.list_available_models(force_refresh=True)
+
+    async def close(self) -> None:
+        """Close the shared HTTP connection pool."""
+        if self._http_client is not None and not self._http_client.is_closed:
+            await self._http_client.aclose()
+            self._http_client = None
 
     def _headers(self) -> dict[str, str]:
         settings = get_settings()
@@ -94,8 +114,8 @@ class GroqClient:
         settings = get_settings()
         url = f"{settings.groq_base_url.rstrip('/')}/models"
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.get(url, headers=self._headers())
+            client = self._get_client()
+            resp = await client.get(url, headers=self._headers(), timeout=10.0)
             if resp.status_code == 200:
                 data = resp.json().get("data", [])
                 ids = [m["id"] for m in data if isinstance(m, dict) and m.get("id")]
@@ -150,116 +170,114 @@ class GroqClient:
         mode: str,
         messages: list[dict[str, str]],
     ) -> AsyncIterator[StreamEvent]:
-        """Stream answer tokens from Groq, automatically falling back if a model fails."""
+        """Stream answer tokens from Groq with minimal first-token latency."""
         settings = get_settings()
         candidates = await self.resolve_models_for_mode(mode)
         url = f"{settings.groq_base_url.rstrip('/')}/chat/completions"
+        client = self._get_client()
 
-        temperature = 0.25 if mode == "Ultrafast" else (0.4 if mode == "Reasoning" else 0.35)
-        max_tokens = 1200 if mode == "Ultrafast" else 2500
+        temperature = 0.25 if mode == "Ultrafast" else (0.35 if mode == "Reasoning" else 0.3)
+        max_tokens = 900 if mode == "Ultrafast" else 1800
 
         last_error = "No compatible Groq model succeeded."
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=15.0)) as client:
-            for model_id in candidates:
-                payload: dict = {
+        for model_id in candidates:
+            payload: dict = {
+                "model": model_id,
+                "messages": messages,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "stream": True,
+            }
+
+            if "qwen" in model_id:
+                payload["reasoning_effort"] = "none" if mode == "Ultrafast" else "default"
+            elif "gpt-oss" in model_id:
+                payload["reasoning_effort"] = "low"
+                if mode == "Ultrafast":
+                    payload["include_reasoning"] = False
+
+            use_browser_tool = mode == "Research" and "gpt-oss" in model_id
+            if use_browser_tool:
+                payload["tools"] = [{"type": "browser_search"}]
+
+            attempt_payloads = [payload]
+            if use_browser_tool or "reasoning_effort" in payload or "include_reasoning" in payload:
+                clean_payload = {
                     "model": model_id,
                     "messages": messages,
                     "temperature": temperature,
                     "max_tokens": max_tokens,
                     "stream": True,
                 }
-                if "gpt-oss" in model_id:
-                    payload["reasoning_effort"] = (
-                        "low" if mode == "Ultrafast" else ("high" if mode == "Reasoning" else "medium")
-                    )
+                if use_browser_tool and "reasoning_effort" in payload:
+                    no_tools = dict(payload)
+                    no_tools.pop("tools", None)
+                    attempt_payloads.append(no_tools)
+                attempt_payloads.append(clean_payload)
 
-                # Enable built-in browser search tool on gpt-oss-120b in Research mode when possible
-                use_browser_tool = mode == "Research" and "gpt-oss" in model_id
-                if use_browser_tool:
-                    payload["tools"] = [{"type": "browser_search"}]
+            for body in attempt_payloads:
+                try:
+                    async with client.stream(
+                        "POST",
+                        url,
+                        headers={**self._headers(), "Content-Type": "application/json"},
+                        json=body,
+                    ) as resp:
+                        if resp.status_code != 200:
+                            err_bytes = await resp.aread()
+                            err_text = err_bytes.decode("utf-8", errors="replace")
+                            last_error = f"Groq HTTP {resp.status_code} ({model_id}): {err_text[:280]}"
+                            if resp.status_code in (401, 403):
+                                raise GroqServiceError("Invalid Groq API key or unauthorized request.")
+                            continue
 
-                attempt_payloads = [payload]
-                if use_browser_tool or "reasoning_effort" in payload:
-                    fallback_payload = dict(payload)
-                    fallback_payload.pop("tools", None)
-                    if mode != "Ultrafast":
-                        fallback_payload.pop("reasoning_effort", None)
-                    attempt_payloads.append(fallback_payload)
-                    if "reasoning_effort" in fallback_payload:
-                        bare_payload = dict(fallback_payload)
-                        bare_payload.pop("reasoning_effort", None)
-                        attempt_payloads.append(bare_payload)
+                        yield StreamEvent("meta", {"model": model_id, "mode": mode})
+                        in_think_tag = False
+                        pending_buf = ""
 
-                succeeded = False
-                for body in attempt_payloads:
-                    try:
-                        async with client.stream(
-                            "POST",
-                            url,
-                            headers={**self._headers(), "Content-Type": "application/json"},
-                            json=body,
-                        ) as resp:
-                            if resp.status_code != 200:
-                                err_bytes = await resp.aread()
-                                err_text = err_bytes.decode("utf-8", errors="replace")
-                                last_error = f"Groq HTTP {resp.status_code} ({model_id}): {err_text[:280]}"
-                                # Retry without tools or try next model
-                                if resp.status_code in (400, 404, 422):
-                                    continue
-                                if resp.status_code in (401, 403):
-                                    raise GroqServiceError("Invalid Groq API key or unauthorized request.")
+                        async for raw_line in resp.aiter_lines():
+                            line = raw_line.strip()
+                            if not line or not line.startswith("data:"):
+                                continue
+                            data_str = line[5:].strip()
+                            if data_str == "[DONE]":
+                                break
+                            try:
+                                chunk = json.loads(data_str)
+                            except json.JSONDecodeError:
                                 continue
 
-                            yield StreamEvent("meta", {"model": model_id, "mode": mode})
-                            in_think_tag = False
-                            pending_buf = ""
+                            choices = chunk.get("choices") or []
+                            if not choices:
+                                continue
+                            delta = choices[0].get("delta") or {}
 
-                            async for raw_line in resp.aiter_lines():
-                                line = raw_line.strip()
-                                if not line or not line.startswith("data:"):
-                                    continue
-                                data_str = line[5:].strip()
-                                if data_str == "[DONE]":
-                                    break
-                                try:
-                                    chunk = json.loads(data_str)
-                                except json.JSONDecodeError:
-                                    continue
+                            reasoning_piece = delta.get("reasoning") or delta.get("reasoning_content")
+                            if reasoning_piece and mode != "Ultrafast":
+                                yield StreamEvent("reasoning", {"text": reasoning_piece})
 
-                                choices = chunk.get("choices") or []
-                                if not choices:
-                                    continue
-                                delta = choices[0].get("delta") or {}
+                            content_piece = delta.get("content")
+                            if content_piece:
+                                pending_buf += content_piece
+                                emit_reasoning, emit_answer, in_think_tag, pending_buf = _split_think_stream(
+                                    pending_buf, in_think_tag
+                                )
+                                if emit_reasoning and mode != "Ultrafast":
+                                    yield StreamEvent("reasoning", {"text": emit_reasoning})
+                                if emit_answer:
+                                    yield StreamEvent("delta", {"text": emit_answer})
 
-                                reasoning_piece = delta.get("reasoning") or delta.get("reasoning_content")
-                                if reasoning_piece:
-                                    yield StreamEvent("reasoning", {"text": reasoning_piece})
-
-                                content_piece = delta.get("content")
-                                if content_piece:
-                                    pending_buf += content_piece
-                                    emit_reasoning, emit_answer, in_think_tag, pending_buf = _split_think_stream(
-                                        pending_buf, in_think_tag
-                                    )
-                                    if emit_reasoning:
-                                        yield StreamEvent("reasoning", {"text": emit_reasoning})
-                                    if emit_answer:
-                                        yield StreamEvent("delta", {"text": emit_answer})
-
-                            if pending_buf:
-                                if in_think_tag:
+                        if pending_buf:
+                            if in_think_tag:
+                                if mode != "Ultrafast":
                                     yield StreamEvent("reasoning", {"text": pending_buf})
-                                else:
-                                    yield StreamEvent("delta", {"text": pending_buf})
+                            else:
+                                yield StreamEvent("delta", {"text": pending_buf})
 
-                            succeeded = True
-                            break
-                    except httpx.HTTPError as exc:
-                        last_error = f"Network error reaching Groq ({model_id}): {exc}"
-                        continue
-
-                if succeeded:
-                    return
+                        return
+                except httpx.HTTPError as exc:
+                    last_error = f"Network error reaching Groq ({model_id}): {exc}"
+                    continue
 
         raise GroqServiceError(last_error)
 
@@ -270,7 +288,7 @@ class GroqClient:
         filename: str = "audio.wav",
         prompt_hint: str = "",
     ) -> str:
-        """Transcribe an audio clip via Groq Whisper."""
+        """Transcribe an audio clip via Groq Whisper using pooled HTTP keep-alive."""
         settings = get_settings()
         if not audio_bytes:
             return ""
@@ -278,38 +296,37 @@ class GroqClient:
         preferred = (settings.groq_whisper_model or "whisper-large-v3-turbo").strip()
         candidates = [preferred] + [m for m in _WHISPER_CANDIDATES if m != preferred]
         url = f"{settings.groq_base_url.rstrip('/')}/audio/transcriptions"
+        client = self._get_client()
 
         last_err = "Transcription failed."
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            for model_id in candidates:
-                files = {"file": (filename, audio_bytes, "audio/wav")}
-                data = {
-                    "model": model_id,
-                    "response_format": "json",
-                    "language": "en",
-                    "temperature": "0.0",
-                }
-                if prompt_hint:
-                    data["prompt"] = prompt_hint[:220]
+        for model_id in candidates:
+            files = {"file": (filename, audio_bytes, "audio/wav")}
+            data = {
+                "model": model_id,
+                "response_format": "json",
+                "language": "en",
+                "temperature": "0.0",
+            }
+            if prompt_hint:
+                data["prompt"] = prompt_hint[:220]
 
-                try:
-                    resp = await client.post(url, headers=self._headers(), files=files, data=data)
-                except httpx.HTTPError as exc:
-                    last_err = f"Network error calling Whisper: {exc}"
-                    continue
+            try:
+                resp = await client.post(url, headers=self._headers(), files=files, data=data, timeout=20.0)
+            except httpx.HTTPError as exc:
+                last_err = f"Network error calling Whisper: {exc}"
+                continue
 
-                if resp.status_code == 200:
-                    text = (resp.json().get("text") or "").strip()
-                    if not text or text.lower() in _HALLUCINATIONS:
-                        return ""
-                    # Filter repetitive noise hallucinations like "thank you thank you"
-                    if re.fullmatch(r"(thank you[.,!\s]*)+", text.lower()):
-                        return ""
-                    return text
+            if resp.status_code == 200:
+                text = (resp.json().get("text") or "").strip()
+                if not text or text.lower() in _HALLUCINATIONS:
+                    return ""
+                if re.fullmatch(r"(thank you[.,!\s]*)+", text.lower()):
+                    return ""
+                return text
 
-                last_err = f"Groq STT HTTP {resp.status_code} ({model_id}): {resp.text[:240]}"
-                if resp.status_code in (401, 403):
-                    raise GroqServiceError("Invalid Groq API key.")
+            last_err = f"Groq STT HTTP {resp.status_code} ({model_id}): {resp.text[:240]}"
+            if resp.status_code in (401, 403):
+                raise GroqServiceError("Invalid Groq API key.")
 
         raise GroqServiceError(last_err)
 
@@ -327,7 +344,6 @@ def _split_think_stream(buf: str, in_think: bool) -> tuple[str, str, bool, str]:
                 buf = buf[idx + len(_THINK_CLOSE) :]
                 in_think = False
                 continue
-            # Keep possible partial closing tag at end
             hold = _partial_suffix_len(buf, _THINK_CLOSE)
             if hold:
                 reasoning_out.append(buf[:-hold])

@@ -154,7 +154,7 @@
           aria-label="Live Interview Transcript"
         ></textarea>
         <div id="transcribingIndicator" class="transcribing-indicator hidden">
-          <span class="pulse-dot"></span> Transcribing...
+          <span class="pulse-dot"></span> <span id="transcribingText">Transcribing...</span>
         </div>
       </div>
 
@@ -209,8 +209,21 @@
         </div>
       </div>
 
-      <!-- Answer Cards Feed -->
-      <div id="answersFeed" class="answers-feed"></div>
+      <!-- Answer Stage (Single Q&A at a time with ◀ ▶ pagination, matching reference) -->
+      <div id="answerStage" class="answer-stage hidden">
+        <div class="answer-stage-topbar">
+          <div class="answer-nav-arrows">
+            <button type="button" id="prevAnswerBtn" class="nav-arrow-btn" title="Previous Answer" aria-label="Previous Answer">
+              &#9664;
+            </button>
+            <button type="button" id="nextAnswerBtn" class="nav-arrow-btn" title="Next Answer" aria-label="Next Answer">
+              &#9654;
+            </button>
+          </div>
+          <div id="answerMetaBar" class="answer-meta-row"></div>
+        </div>
+        <div id="answerStageBody" class="answer-stage-body"></div>
+      </div>
     </main>
   </div>
 

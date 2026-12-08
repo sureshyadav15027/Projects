@@ -106,13 +106,15 @@ async def stream_answer(
     if not session_obj:
         raise HTTPException(status_code=404, detail="Interview session not found.")
 
-    # Persist latest transcript text immediately
-    if payload.transcript != session_obj.transcript:
-        session_obj.transcript = payload.transcript
+    # Persist full session transcript when provided, while keeping prompt isolated to current question
+    persisted_transcript = (
+        payload.full_transcript if payload.full_transcript is not None else payload.transcript
+    )
+    if persisted_transcript and persisted_transcript != session_obj.transcript:
+        session_obj.transcript = persisted_transcript
         db.commit()
 
     documents = [(d.filename, d.content_text) for d in session_obj.documents]
-    recent_qa = [(a.question, a.answer_text) for a in session_obj.answers[:3]]
     question_label = derive_question_label(payload.question, payload.transcript)
 
     messages = build_messages(
@@ -124,7 +126,6 @@ async def stream_answer(
         transcript=payload.transcript,
         question=payload.question,
         documents=documents,
-        recent_qa=recent_qa,
     )
 
     session_id = session_obj.id

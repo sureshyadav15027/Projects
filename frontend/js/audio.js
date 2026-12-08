@@ -1,14 +1,16 @@
 /**
- * Web Audio capture manager for Microphone and System/Tab audio (getDisplayMedia).
- * Buffers speech segments using an RMS silence gate, downsamples to 16kHz mono PCM WAV,
- * and invokes onChunk(wavBlob) for Whisper transcription.
+ * Fast Web Audio capture manager for Microphone and System/Tab audio (getDisplayMedia).
+ * Uses a pre-roll ring buffer + low-latency RMS silence gate to emit 16kHz mono PCM WAV
+ * chunks quickly (~0.38s silence flush / 2.2s max chunk), plus optional instant Web Speech
+ * interim captions for immediate visual feedback.
  */
 
 const TARGET_SAMPLE_RATE = 16000;
-const RMS_SPEECH_THRESHOLD = 0.008;
-const SILENCE_FLUSH_MS = 650;
-const MIN_SPEECH_MS = 750;
-const MAX_CHUNK_MS = 5000;
+const RMS_SPEECH_THRESHOLD = 0.0065;
+const SILENCE_FLUSH_MS = 380;
+const MIN_SPEECH_MS = 380;
+const MAX_CHUNK_MS = 2200;
+const PRE_ROLL_MAX_FRAMES = 3;
 
 function downsampleTo16k(floatSamples, sourceRate) {
   if (sourceRate === TARGET_SAMPLE_RATE) {
@@ -50,9 +52,9 @@ function encodeWav16kMono(samples) {
   view.setUint32(4, 36 + dataBytes, true);
   writeString(8, "WAVE");
   writeString(12, "fmt ");
-  view.setUint32(16, 16, true); // PCM header size
-  view.setUint16(20, 1, true); // PCM format
-  view.setUint16(22, 1, true); // mono
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
   view.setUint32(24, TARGET_SAMPLE_RATE, true);
   view.setUint32(28, TARGET_SAMPLE_RATE * 2, true);
   view.setUint16(32, 2, true);
@@ -71,8 +73,9 @@ function encodeWav16kMono(samples) {
 }
 
 export class AudioCaptureManager {
-  constructor({ onChunk, onStateChange, onError }) {
+  constructor({ onChunk, onInterim, onStateChange, onError }) {
     this.onChunk = onChunk;
+    this.onInterim = onInterim;
     this.onStateChange = onStateChange;
     this.onError = onError;
 
@@ -83,8 +86,10 @@ export class AudioCaptureManager {
     this.micSource = null;
     this.screenStream = null;
     this.screenSource = null;
+    this.speechRec = null;
 
     this.isRecording = false;
+    this.preRoll = [];
     this.buffers = [];
     this.totalSamples = 0;
     this.hasSpeech = false;
@@ -123,23 +128,38 @@ export class AudioCaptureManager {
     }
     const rms = Math.sqrt(sumSquares / input.length);
     const now = performance.now();
+    const frameCopy = new Float32Array(input);
 
-    if (this.buffers.length === 0) {
-      this.chunkStartedAt = now;
+    if (!this.hasSpeech) {
+      // Hold pre-roll ring buffer until speech energy starts so onset isn't clipped
+      this.preRoll.push(frameCopy);
+      if (this.preRoll.length > PRE_ROLL_MAX_FRAMES) {
+        this.preRoll.shift();
+      }
+      if (rms >= RMS_SPEECH_THRESHOLD) {
+        this.hasSpeech = true;
+        this.chunkStartedAt = now;
+        this.lastSpeechAt = now;
+        for (const pre of this.preRoll) {
+          this.buffers.push(pre);
+          this.totalSamples += pre.length;
+        }
+        this.preRoll = [];
+      }
+      return;
     }
 
-    this.buffers.push(new Float32Array(input));
-    this.totalSamples += input.length;
+    this.buffers.push(frameCopy);
+    this.totalSamples += frameCopy.length;
 
     if (rms >= RMS_SPEECH_THRESHOLD) {
-      this.hasSpeech = true;
       this.lastSpeechAt = now;
     }
 
     const elapsedChunk = now - this.chunkStartedAt;
-    const silenceDuration = this.hasSpeech ? now - this.lastSpeechAt : 0;
+    const silenceDuration = now - this.lastSpeechAt;
 
-    if (this.hasSpeech && elapsedChunk >= MIN_SPEECH_MS && silenceDuration >= SILENCE_FLUSH_MS) {
+    if (elapsedChunk >= MIN_SPEECH_MS && silenceDuration >= SILENCE_FLUSH_MS) {
       this._flushChunk();
     } else if (elapsedChunk >= MAX_CHUNK_MS) {
       this._flushChunk();
@@ -147,12 +167,7 @@ export class AudioCaptureManager {
   }
 
   _flushChunk() {
-    if (!this.buffers.length || !this.audioCtx) {
-      this._resetBuffer();
-      return;
-    }
-
-    if (!this.hasSpeech) {
+    if (!this.buffers.length || !this.audioCtx || !this.hasSpeech) {
       this._resetBuffer();
       return;
     }
@@ -168,7 +183,7 @@ export class AudioCaptureManager {
     this._resetBuffer();
 
     const resampled = downsampleTo16k(merged, sourceRate);
-    if (resampled.length < TARGET_SAMPLE_RATE * 0.35) {
+    if (resampled.length < TARGET_SAMPLE_RATE * 0.25) {
       return;
     }
 
@@ -180,10 +195,57 @@ export class AudioCaptureManager {
 
   _resetBuffer() {
     this.buffers = [];
+    this.preRoll = [];
     this.totalSamples = 0;
     this.hasSpeech = false;
     this.lastSpeechAt = 0;
     this.chunkStartedAt = 0;
+  }
+
+  _startInterimRecognition() {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec || this.speechRec || !this.micStream) return;
+    try {
+      const rec = new SpeechRec();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = "en-US";
+      rec.onresult = (event) => {
+        if (!this.isRecording || !this.onInterim) return;
+        let interim = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          interim += event.results[i][0].transcript;
+        }
+        this.onInterim(interim.trim());
+      };
+      rec.onerror = () => {};
+      rec.onend = () => {
+        if (this.isRecording && this.speechRec === rec) {
+          try {
+            rec.start();
+          } catch {
+            // ignore restart race
+          }
+        }
+      };
+      rec.start();
+      this.speechRec = rec;
+    } catch {
+      this.speechRec = null;
+    }
+  }
+
+  _stopInterimRecognition() {
+    if (this.speechRec) {
+      const rec = this.speechRec;
+      this.speechRec = null;
+      try {
+        rec.stop();
+      } catch {
+        // ignore
+      }
+    }
+    if (this.onInterim) this.onInterim("");
   }
 
   async startRecording() {
@@ -200,7 +262,7 @@ export class AudioCaptureManager {
         });
         this.micSource = this.audioCtx.createMediaStreamSource(this.micStream);
         this.micSource.connect(this.processor);
-      } catch (err) {
+      } catch {
         if (this.onError) {
           this.onError("Microphone permission unavailable. You can still share meeting tab audio or type directly.");
         }
@@ -209,6 +271,7 @@ export class AudioCaptureManager {
 
     this._resetBuffer();
     this.isRecording = true;
+    this._startInterimRecognition();
     this._notify();
   }
 
@@ -217,6 +280,7 @@ export class AudioCaptureManager {
       this._flushChunk();
     }
     this.isRecording = false;
+    this._stopInterimRecognition();
     this._teardownMic();
     this._notify();
   }

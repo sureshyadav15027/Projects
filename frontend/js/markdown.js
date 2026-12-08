@@ -1,5 +1,6 @@
 /**
- * Lightweight, XSS-safe Markdown renderer with fenced code blocks and inline formatting.
+ * XSS-safe Markdown renderer with yellow keyword highlighting, subheadings,
+ * ordered list continuation, and fenced code blocks.
  */
 
 function escapeHtml(str) {
@@ -13,13 +14,43 @@ function escapeHtml(str) {
 
 function formatInline(raw) {
   let text = escapeHtml(raw);
-  // Inline code first
   text = text.replace(/`([^`]+)`/g, (_, code) => `<code>${code}</code>`);
-  // Bold
   text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  // Italic
   text = text.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
   return text;
+}
+
+/**
+ * Highlight technical terms, metrics, acronyms, and key phrases inside a plain question string
+ * so the Question bullet visually pops in warm yellow just like the reference screenshot.
+ */
+export function renderHighlightedQuestionHtml(questionText) {
+  const clean = String(questionText || "").trim();
+  if (!clean) return "";
+
+  if (clean.includes("**")) {
+    return formatInline(clean);
+  }
+
+  const escaped = escapeHtml(clean);
+  const stopWords = new Set([
+    "what", "when", "where", "which", "would", "could", "should", "about", "explain",
+    "describe", "tell", "please", "with", "from", "your", "have", "that", "this",
+    "also", "they", "them", "then", "into", "were", "been", "does", "interviewer",
+    "candidate", "question", "scenario", "suppose", "imagine", "how", "why",
+  ]);
+
+  // Highlight quoted phrases, numbers/units, CamelCase/acronyms, or hyphenated/tech tokens
+  return escaped.replace(
+    /(`[^`]+`|"[^"]+"|\b(?:[A-Z][a-zA-Z0-9.+#/-]{1,}|[A-Z]{2,}[0-9]*|\d+(?:ms|s|x|%|k|m|gb|mb)?|[a-z]+-[a-z0-9-]+)\b)/g,
+    (match) => {
+      const lower = match.toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (!lower || stopWords.has(lower) || match.length <= 1) {
+        return match;
+      }
+      return `<strong>${match}</strong>`;
+    }
+  );
 }
 
 function renderTextSegment(segment) {
@@ -43,6 +74,13 @@ function renderTextSegment(segment) {
     const trimmed = line.trim();
     if (!trimmed) {
       closeLists();
+      continue;
+    }
+
+    const hr = trimmed.match(/^(-{3,}|\*{3,})$/);
+    if (hr) {
+      closeLists();
+      out.push("<hr />");
       continue;
     }
 
@@ -79,13 +117,6 @@ function renderTextSegment(segment) {
       continue;
     }
 
-    const hr = trimmed.match(/^(-{3,}|\*{3,})$/);
-    if (hr) {
-      closeLists();
-      out.push("<hr />");
-      continue;
-    }
-
     const ol = trimmed.match(/^(\d+)\.\s+(.+)$/);
     if (ol) {
       if (inUl) {
@@ -102,7 +133,12 @@ function renderTextSegment(segment) {
     }
 
     closeLists();
-    out.push(`<p>${formatInline(trimmed)}</p>`);
+    // Standalone bold line becomes a crisp yellow spoken subheading
+    if (/^\*\*[^*]+\*\*[:.]?$/.test(trimmed)) {
+      out.push(`<p class="spoken-subheading">${formatInline(trimmed)}</p>`);
+    } else {
+      out.push(`<p>${formatInline(trimmed)}</p>`);
+    }
   }
 
   closeLists();

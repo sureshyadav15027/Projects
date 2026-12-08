@@ -137,5 +137,6 @@ class GenerateAnswerRequest(BaseModel):
     interview_id: str
     mode: ModeLiteral = "Ultrafast"
     transcript: str = ""
+    full_transcript: Optional[str] = None
     question: str = ""
     source: Literal["transcript", "question"] = "transcript"
