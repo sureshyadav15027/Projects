@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Interview Live Copilot</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Toast notification area -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <!-- LOGIN SCREEN -->
+  <div id="loginOverlay" class="modal-backdrop hidden">
+    <div class="white-modal-card login-card" role="dialog" aria-labelledby="loginTitle">
+      <h1 id="loginTitle" class="serif-heading">Sign In</h1>
+      <p class="auth-subtitle">Sign in to start an interview session and save your history.</p>
+
+      <div class="auth-tabs" role="tablist">
+        <button type="button" id="tabSignIn" class="auth-tab active" role="tab" aria-selected="true">Sign In</button>
+        <button type="button" id="tabRegister" class="auth-tab" role="tab" aria-selected="false">Create Account</button>
+      </div>
+
+      <form id="authForm" novalidate>
+        <div class="form-field">
+          <label for="authUsername" class="serif-label">Username*</label>
+          <input id="authUsername" type="text" autocomplete="username" placeholder="Enter your username" required />
+        </div>
+
+        <div id="displayNameField" class="form-field hidden">
+          <label for="authDisplayName" class="serif-label">Display Name</label>
+          <input id="authDisplayName" type="text" placeholder="Your name (optional)" />
+        </div>
+
+        <div class="form-field">
+          <label for="authPassword" class="serif-label">Password*</label>
+          <input id="authPassword" type="password" autocomplete="current-password" placeholder="Enter password" required />
+        </div>
+
+        <p id="authError" class="validation-error hidden"></p>
+
+        <button type="submit" id="authSubmitBtn" class="sky-submit-btn">Sign In</button>
+      </form>
+
+      <div id="demoLoginWrap" class="demo-login-wrap hidden">
+        <div class="divider-line"><span>or</span></div>
+        <button type="button" id="demoLoginBtn" class="demo-btn">Continue as Local Operator</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- START INTERVIEW MODAL (Matches Images 1 & 3) -->
+  <div id="startInterviewOverlay" class="modal-backdrop hidden">
+    <div class="white-modal-card interview-modal-card" role="dialog" aria-labelledby="startInterviewTitle">
+      <button type="button" id="closeStartModalBtn" class="modal-close-btn" title="Close" aria-label="Close">
+        <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="3" fill="none" stroke-linecap="round">
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+        </svg>
+      </button>
+
+      <h1 id="startInterviewTitle" class="serif-heading">Start Interview</h1>
+
+      <form id="startInterviewForm" novalidate>
+        <div class="form-field">
+          <label for="fullNameInput" class="serif-label">Full Name*</label>
+          <input id="fullNameInput" type="text" autocomplete="off" />
+        </div>
+
+        <div class="form-field">
+          <label for="attendedByInput" class="serif-label">Attended By*</label>
+          <input
+            id="attendedByInput"
+            type="text"
+            autocomplete="off"
+            placeholder="Person operating this app for the candidate"
+          />
+        </div>
+
+        <div class="form-field">
+          <label for="companyInput" class="serif-label">Company*</label>
+          <input id="companyInput" type="text" autocomplete="off" />
+        </div>
+
+        <div class="form-field">
+          <label for="roundSelect" class="serif-label">Interview Round*</label>
+          <select id="roundSelect">
+            <option value="">Select round</option>
+            <option value="L1">L1</option>
+            <option value="L2">L2</option>
+            <option value="L3">L3</option>
+            <option value="L4">L4</option>
+            <option value="HR">HR</option>
+          </select>
+        </div>
+
+        <p id="startInterviewError" class="validation-error hidden">Please fill all required fields.</p>
+
+        <button type="submit" id="startInterviewSubmitBtn" class="sky-submit-btn">Submit</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MAIN WORKSPACE (Matches Images 2, 4, 5) -->
+  <div id="workspaceShell" class="workspace-shell">
+    <!-- Left Control Column -->
+    <aside class="left-panel">
+      <!-- Top 5-control toolbar -->
+      <div class="top-toolbar">
+        <button type="button" id="startTimerBtn" class="pill-btn start-btn" title="Start / Pause live audio transcription & timer">
+          <svg id="startPlayIcon" class="btn-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="9.5"></circle>
+            <polygon points="10,8.5 16,12 10,15.5" fill="currentColor" stroke="none"></polygon>
+          </svg>
+          <span id="startBtnLabel">Start</span>
+        </button>
+
+        <button type="button" id="uploadTriggerBtn" class="upload-dashed-btn" title="Upload Resume / Job Description (PDF, DOCX, TXT, MD)">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="17 8 12 3 7 8"></polyline>
+            <line x1="12" y1="3" x2="12" y2="15"></line>
+          </svg>
+          <span id="uploadCountBadge" class="upload-dot hidden"></span>
+        </button>
+        <input id="fileInput" type="file" accept=".pdf,.docx,.txt,.md" class="hidden" />
+
+        <div class="mode-select-wrap">
+          <select id="modeSelect" class="mode-select" aria-label="AI Response Mode">
+            <option value="Ultrafast">Ultrafast</option>
+            <option value="Reasoning">Reasoning</option>
+            <option value="Research">Research</option>
+          </select>
+        </div>
+
+        <button type="button" id="screenAudioBtn" class="circle-icon-btn" title="Share meeting tab / system audio">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="12" rx="2"></rect>
+            <line x1="8" y1="20" x2="16" y2="20"></line>
+            <line x1="12" y1="16" x2="12" y2="20"></line>
+            <line x1="7" y1="9" x2="17" y2="9" stroke-width="1.5"></line>
+          </svg>
+        </button>
+
+        <button type="button" id="logoutBtn" class="pill-btn logout-btn">Logout</button>
+      </div>
+
+      <!-- Live Transcript Textarea -->
+      <div class="transcript-wrap">
+        <textarea
+          id="transcriptBox"
+          class="transcript-box"
+          spellcheck="true"
+          aria-label="Live Interview Transcript"
+        ></textarea>
+        <div id="transcribingIndicator" class="transcribing-indicator hidden">
+          <span class="pulse-dot"></span> Transcribing...
+        </div>
+      </div>
+
+      <!-- Action Buttons Row -->
+      <div class="action-buttons-row">
+        <button type="button" id="clearTranscriptBtn" class="pill-btn action-pill">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 6 5 6 21 6"></polyline>
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+            <path d="M10 11v6"></path>
+            <path d="M14 11v6"></path>
+            <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+          </svg>
+          <span>Clear Transcript</span>
+        </button>
+
+        <button type="button" id="createAnswerBtn" class="pill-btn action-pill create-answer-btn">
+          <span>Create Answer</span>
+        </button>
+      </div>
+
+      <!-- Optional Question Input + Search Button -->
+      <div class="question-row">
+        <textarea
+          id="questionBox"
+          class="question-box"
+          placeholder="Type or paste your question here (optional)"
+          aria-label="Optional question input"
+        ></textarea>
+
+        <button type="button" id="searchQuestionBtn" class="circle-icon-btn search-circle-btn" title="Answer typed question">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="6.5"></circle>
+            <line x1="16" y1="16" x2="20.5" y2="20.5"></line>
+          </svg>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Right Answer Output Area -->
+    <main class="right-panel">
+      <!-- Subtle top-right session & history bar (blends into dark navy when idle) -->
+      <div class="right-utility-bar">
+        <div id="sessionContextPills" class="session-context-pills"></div>
+        <div class="utility-actions">
+          <button type="button" id="openNewInterviewBtn" class="ghost-util-btn" title="Start a new interview session">
+            + New Interview
+          </button>
+          <button type="button" id="openHistoryBtn" class="ghost-util-btn" title="View saved interview sessions">
+            History
+          </button>
+        </div>
+      </div>
+
+      <!-- Answer Cards Feed -->
+      <div id="answersFeed" class="answers-feed"></div>
+    </main>
+  </div>
+
+  <!-- SAVED SESSION HISTORY SLIDE-OVER DRAWER -->
+  <div id="historyDrawerBackdrop" class="drawer-backdrop hidden">
+    <aside class="history-drawer" role="dialog" aria-label="Saved Interview Sessions">
+      <div class="drawer-header">
+        <div>
+          <h2>Session History</h2>
+          <p class="drawer-subtitle">Saved interviews, transcripts, and AI answers</p>
+        </div>
+        <button type="button" id="closeHistoryBtn" class="drawer-close-btn" aria-label="Close history">&times;</button>
+      </div>
+
+      <div class="drawer-search-wrap">
+        <input id="historySearchInput" type="search" placeholder="Search candidate, company, round..." />
+      </div>
+
+      <div id="historyList" class="history-list"></div>
+    </aside>
+  </div>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>
