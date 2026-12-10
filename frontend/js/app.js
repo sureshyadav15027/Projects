@@ -9,12 +9,19 @@ const state = {
   user: null,
   authTab: "login",
   activeInterview: null,
+  interviewActive: false,
   elapsedSeconds: 0,
   timerHandle: null,
+  timerRunning: false,
   isRecording: false,
+  currentQuestionNumber: 1,
+  ignoreTranscriptUntil: 0,
+  isEditingTranscript: false,
+  resumeMinimized: true,
+  answers: [],
+  activeAnswerIndex: -1,
   transcriptSaveTimer: null,
   activeAbortController: null,
-  pendingUploads: 0,
 };
 
 // DOM References
@@ -44,6 +51,19 @@ const els = {
   startInterviewError: document.getElementById("startInterviewError"),
   startInterviewSubmitBtn: document.getElementById("startInterviewSubmitBtn"),
 
+  beforeShareOverlay: document.getElementById("beforeShareOverlay"),
+  closeShareModalBtn: document.getElementById("closeShareModalBtn"),
+  shareNowBtn: document.getElementById("shareNowBtn"),
+  cancelShareBtn: document.getElementById("cancelShareBtn"),
+
+  stopConfirmOverlay: document.getElementById("stopConfirmOverlay"),
+  closeStopModalBtn: document.getElementById("closeStopModalBtn"),
+  confirmStopBtn: document.getElementById("confirmStopBtn"),
+
+  logoutConfirmOverlay: document.getElementById("logoutConfirmOverlay"),
+  closeLogoutModalBtn: document.getElementById("closeLogoutModalBtn"),
+  confirmLogoutBtn: document.getElementById("confirmLogoutBtn"),
+
   startTimerBtn: document.getElementById("startTimerBtn"),
   startPlayIcon: document.getElementById("startPlayIcon"),
   startBtnLabel: document.getElementById("startBtnLabel"),
@@ -54,6 +74,13 @@ const els = {
   screenAudioBtn: document.getElementById("screenAudioBtn"),
   logoutBtn: document.getElementById("logoutBtn"),
 
+  extractedResumeWrap: document.getElementById("extractedResumeWrap"),
+  extractedResumeTitle: document.getElementById("extractedResumeTitle"),
+  extractedResumeText: document.getElementById("extractedResumeText"),
+  hideResumeBtn: document.getElementById("hideResumeBtn"),
+
+  toggleEditTranscriptBtn: document.getElementById("toggleEditTranscriptBtn"),
+  transcriptDisplay: document.getElementById("transcriptDisplay"),
   transcriptBox: document.getElementById("transcriptBox"),
   transcribingIndicator: document.getElementById("transcribingIndicator"),
   clearTranscriptBtn: document.getElementById("clearTranscriptBtn"),
@@ -62,6 +89,10 @@ const els = {
   searchQuestionBtn: document.getElementById("searchQuestionBtn"),
 
   sessionContextPills: document.getElementById("sessionContextPills"),
+  answerPaginationBar: document.getElementById("answerPaginationBar"),
+  prevAnswerBtn: document.getElementById("prevAnswerBtn"),
+  nextAnswerBtn: document.getElementById("nextAnswerBtn"),
+  answerCounter: document.getElementById("answerCounter"),
   answersFeed: document.getElementById("answersFeed"),
   openNewInterviewBtn: document.getElementById("openNewInterviewBtn"),
   openHistoryBtn: document.getElementById("openHistoryBtn"),
@@ -84,8 +115,12 @@ function showToast(message, isError = false) {
 
 function formatMMSS(totalSeconds) {
   const s = Math.max(0, Math.floor(totalSeconds));
-  const mins = Math.floor(s / 60);
+  const h = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
   const secs = s % 60;
+  if (h > 0) {
+    return `${String(h).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
@@ -97,7 +132,160 @@ function escapeText(str) {
 }
 
 // =========================================================
-// Audio Capture & Transcription
+// Numbered Question Transcript & Display Rendering
+// =========================================================
+
+function parseNumberedBlocks(text) {
+  const blocks = [];
+  const regex = /(?:^|\n)Q(\d+):\s*([\s\S]*?)(?=\nQ\d+:|$)/g;
+  let match;
+  while ((match = regex.exec(text || "")) !== null) {
+    blocks.push({
+      number: parseInt(match[1], 10),
+      text: match[2].replace(/\s+/g, " ").trim(),
+    });
+  }
+  return blocks;
+}
+
+function renderTranscriptDisplay() {
+  const raw = els.transcriptBox.value || "";
+  const trimmed = raw.trim();
+  els.transcriptDisplay.innerHTML = "";
+
+  if (!trimmed) {
+    els.transcriptDisplay.classList.add("empty");
+    return;
+  }
+  els.transcriptDisplay.classList.remove("empty");
+
+  const blocks = parseNumberedBlocks(raw);
+  if (blocks.length) {
+    for (const b of blocks) {
+      if (!b.text && blocks.length > 1) {
+        // Show trailing empty Q{n}: slot subtly so user knows next question number
+        const row = document.createElement("div");
+        row.className = "transcript-q-line";
+        row.innerHTML = `<span class="transcript-q-num">Q${b.number}:</span><span style="color:#6b7694;">listening...</span>`;
+        els.transcriptDisplay.appendChild(row);
+        continue;
+      }
+      const row = document.createElement("div");
+      row.className = "transcript-q-line";
+      row.innerHTML = `<span class="transcript-q-num">Q${b.number}:</span><span>${escapeText(b.text)}</span>`;
+      els.transcriptDisplay.appendChild(row);
+    }
+  } else {
+    const row = document.createElement("div");
+    row.className = "transcript-q-line";
+    row.innerHTML = `<span class="transcript-q-num">Q${Math.max(1, state.currentQuestionNumber)}:</span><span>${escapeText(trimmed)}</span>`;
+    els.transcriptDisplay.appendChild(row);
+  }
+
+  els.transcriptDisplay.scrollTop = els.transcriptDisplay.scrollHeight;
+}
+
+function setTranscriptEditing(editing) {
+  state.isEditingTranscript = editing;
+  els.transcriptBox.classList.toggle("hidden", !editing);
+  els.transcriptDisplay.classList.toggle("hidden", editing);
+  els.toggleEditTranscriptBtn.textContent = editing ? "Done" : "Edit";
+  if (editing) {
+    els.transcriptBox.focus();
+  } else {
+    renderTranscriptDisplay();
+  }
+}
+
+els.toggleEditTranscriptBtn.addEventListener("click", () => {
+  setTranscriptEditing(!state.isEditingTranscript);
+});
+
+function syncQuestionCounterFromState() {
+  const blocks = parseNumberedBlocks(els.transcriptBox.value);
+  if (blocks.length) {
+    const last = blocks[blocks.length - 1];
+    state.currentQuestionNumber = last.number;
+  } else {
+    state.currentQuestionNumber = Math.max(1, state.answers.length + 1);
+  }
+}
+
+function appendTranscriptText(text) {
+  const clean = (text || "").trim();
+  if (!clean) return;
+
+  const current = els.transcriptBox.value;
+  if (!current.trim()) {
+    const qNum = Math.max(1, state.currentQuestionNumber);
+    els.transcriptBox.value = `Q${qNum}: ${clean}`;
+  } else if (/(?:^|\n)Q\d+:[ \t]*$/.test(current)) {
+    const trimmedRight = current.replace(/[ \t]+$/, "");
+    els.transcriptBox.value = `${trimmedRight} ${clean}`;
+  } else if (/(?:^|\n)Q\d+:/.test(current)) {
+    const sep = current.endsWith(" ") || current.endsWith("\n") ? "" : " ";
+    els.transcriptBox.value = `${current}${sep}${clean}`;
+  } else {
+    const qNum = Math.max(1, state.currentQuestionNumber);
+    const sep = current.endsWith(" ") || current.endsWith("\n") ? "" : " ";
+    els.transcriptBox.value = `Q${qNum}: ${current.trim()}${sep}${clean}`;
+  }
+
+  els.transcriptBox.scrollTop = els.transcriptBox.scrollHeight;
+  renderTranscriptDisplay();
+  scheduleSessionSync();
+}
+
+function captureAndAdvanceTranscriptQuestion() {
+  let raw = els.transcriptBox.value;
+  if (!raw.trim()) return null;
+
+  if (!/(?:^|\n)Q\d+:/.test(raw)) {
+    const qNum = Math.max(1, state.currentQuestionNumber);
+    raw = `Q${qNum}: ${raw.trim()}`;
+    els.transcriptBox.value = raw;
+  }
+
+  const blocks = parseNumberedBlocks(raw);
+  let target = null;
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    if (blocks[i].text) {
+      target = blocks[i];
+      break;
+    }
+  }
+  if (!target) return null;
+
+  const transcriptSnapshot = raw.trimEnd();
+
+  // Display captured question in the question text box
+  els.questionBox.value = `Q${target.number}: ${target.text}`;
+
+  // Advance transcript to the next numbered question slot
+  const lastBlock = blocks[blocks.length - 1];
+  const nextNum = (lastBlock ? lastBlock.number : target.number) + 1;
+  if (lastBlock && lastBlock.text) {
+    els.transcriptBox.value = `${transcriptSnapshot}\nQ${nextNum}: `;
+    state.currentQuestionNumber = nextNum;
+    els.transcriptBox.scrollTop = els.transcriptBox.scrollHeight;
+  } else if (lastBlock) {
+    state.currentQuestionNumber = lastBlock.number;
+  }
+
+  // Drop trailing speech chunks from this submitted question for 1s
+  state.ignoreTranscriptUntil = Date.now() + 1000;
+  renderTranscriptDisplay();
+  scheduleSessionSync();
+
+  return {
+    number: target.number,
+    text: target.text,
+    transcriptSnapshot,
+  };
+}
+
+// =========================================================
+// Screen-Share Audio Capture & Transcription
 // =========================================================
 
 let inFlightTranscriptions = 0;
@@ -108,6 +296,7 @@ function updateTranscribingIndicator() {
 
 const audioManager = new AudioCaptureManager({
   onChunk: async (wavBlob) => {
+    if (Date.now() < state.ignoreTranscriptUntil) return;
     inFlightTranscriptions += 1;
     updateTranscribingIndicator();
     try {
@@ -120,6 +309,7 @@ const audioManager = new AudioCaptureManager({
         method: "POST",
         body: formData,
       });
+      if (Date.now() < state.ignoreTranscriptUntil) return;
       const text = (res?.text || "").trim();
       if (text) {
         appendTranscriptText(text);
@@ -133,25 +323,16 @@ const audioManager = new AudioCaptureManager({
   },
   onStateChange: ({ isRecording, hasScreenAudio }) => {
     state.isRecording = isRecording;
-    syncTimerUI();
-    els.screenAudioBtn.classList.toggle("active-source", hasScreenAudio);
+    syncToolbarUI();
   },
   onError: (msg) => showToast(msg, true),
 });
-
-function appendTranscriptText(text) {
-  const current = els.transcriptBox.value;
-  const separator = current && !current.endsWith("\n") && !current.endsWith(" ") ? " " : "";
-  els.transcriptBox.value = current + separator + text;
-  els.transcriptBox.scrollTop = els.transcriptBox.scrollHeight;
-  scheduleSessionSync();
-}
 
 function startTimerLoop() {
   if (state.timerHandle) return;
   state.timerHandle = setInterval(() => {
     state.elapsedSeconds += 1;
-    if (state.isRecording) {
+    if (state.timerRunning) {
       els.startBtnLabel.textContent = formatMMSS(state.elapsedSeconds);
     }
     if (state.elapsedSeconds % 10 === 0) {
@@ -167,22 +348,78 @@ function stopTimerLoop() {
   }
 }
 
-function syncTimerUI() {
-  if (state.isRecording) {
+function syncToolbarUI() {
+  if (state.interviewActive && state.timerRunning) {
     els.startTimerBtn.classList.add("recording");
+    els.startTimerBtn.title = "Stop Interview";
     els.startPlayIcon.classList.add("hidden");
     els.startBtnLabel.textContent = formatMMSS(state.elapsedSeconds);
     startTimerLoop();
   } else {
     els.startTimerBtn.classList.remove("recording");
+    els.startTimerBtn.title = "Start Interview";
     els.startPlayIcon.classList.remove("hidden");
     els.startBtnLabel.textContent = "Start";
     stopTimerLoop();
   }
+
+  const canUseTools = Boolean(state.user && state.interviewActive && state.timerRunning);
+  els.uploadTriggerBtn.disabled = !canUseTools;
+  els.uploadTriggerBtn.title = canUseTools
+    ? "Upload Resume / Job Description (PDF, DOCX, TXT, MD)"
+    : "Click Start and fill interview details first to enable upload";
+
+  els.screenAudioBtn.classList.toggle("locked", !canUseTools && !audioManager.hasScreenAudio);
+  els.screenAudioBtn.classList.toggle("active-source", audioManager.hasScreenAudio && state.isRecording);
+  els.screenAudioBtn.classList.toggle("paused-source", audioManager.hasScreenAudio && !state.isRecording);
+
+  if (audioManager.hasScreenAudio) {
+    els.screenAudioBtn.title = state.isRecording
+      ? "Pause audio (screen stays shared)"
+      : "Resume audio — no need to share again";
+  } else if (!canUseTools) {
+    els.screenAudioBtn.title = "Click Start and fill interview details first to enable screen sharing";
+  } else {
+    els.screenAudioBtn.title = "Start Screen Share";
+  }
 }
 
+function openBeforeShareModal() {
+  els.beforeShareOverlay.classList.remove("hidden");
+}
+
+function closeBeforeShareModal() {
+  els.beforeShareOverlay.classList.add("hidden");
+}
+
+els.closeShareModalBtn.addEventListener("click", closeBeforeShareModal);
+els.cancelShareBtn.addEventListener("click", closeBeforeShareModal);
+els.beforeShareOverlay.addEventListener("click", (e) => {
+  if (e.target === els.beforeShareOverlay) {
+    closeBeforeShareModal();
+  }
+});
+
+els.shareNowBtn.addEventListener("click", async () => {
+  closeBeforeShareModal();
+  if (!state.user) {
+    els.loginOverlay.classList.remove("hidden");
+    showToast("Please sign in first.", true);
+    return;
+  }
+  if (!state.interviewActive || !state.timerRunning) {
+    showToast("Click Start and submit interview details first.", true);
+    openStartInterviewModal();
+    return;
+  }
+  const active = await audioManager.startScreenShare();
+  if (active) {
+    showToast("Screen audio shared — live transcription started");
+  }
+});
+
 // =========================================================
-// Auth Flow
+// Auth Flow + Logout Confirmation Modal
 // =========================================================
 
 function setAuthTab(tab) {
@@ -248,7 +485,6 @@ async function onSignedIn(authData) {
   els.loginOverlay.classList.add("hidden");
   els.authPassword.value = "";
 
-  // Open Start Interview modal right after login unless resuming saved session
   const savedId = localStorage.getItem(ACTIVE_SESSION_KEY);
   if (savedId) {
     try {
@@ -259,31 +495,65 @@ async function onSignedIn(authData) {
       localStorage.removeItem(ACTIVE_SESSION_KEY);
     }
   }
+  resetWorkspaceState();
   openStartInterviewModal();
 }
 
-els.logoutBtn.addEventListener("click", async () => {
-  await persistSessionState();
+function resetWorkspaceState() {
   audioManager.stopAll();
-  stopTimerLoop();
-  setToken("");
-  localStorage.removeItem(ACTIVE_SESSION_KEY);
-  state.user = null;
+  state.timerRunning = false;
+  state.interviewActive = false;
   state.activeInterview = null;
   state.elapsedSeconds = 0;
+  state.currentQuestionNumber = 1;
+  state.ignoreTranscriptUntil = 0;
+  state.answers = [];
+  state.activeAnswerIndex = -1;
+  state.resumeMinimized = true;
+  stopTimerLoop();
+
+  localStorage.removeItem(ACTIVE_SESSION_KEY);
   els.transcriptBox.value = "";
+  renderTranscriptDisplay();
   els.questionBox.value = "";
   els.answersFeed.innerHTML = "";
+  els.answerPaginationBar.classList.add("hidden");
   els.sessionContextPills.innerHTML = "";
   els.uploadCountBadge.classList.add("hidden");
+  els.extractedResumeWrap.classList.add("hidden");
+  els.extractedResumeText.textContent = "";
+  syncToolbarUI();
+}
+
+els.logoutBtn.addEventListener("click", () => {
+  els.logoutConfirmOverlay.classList.remove("hidden");
+});
+
+els.closeLogoutModalBtn.addEventListener("click", () => {
+  els.logoutConfirmOverlay.classList.add("hidden");
+});
+
+els.logoutConfirmOverlay.addEventListener("click", (e) => {
+  if (e.target === els.logoutConfirmOverlay) {
+    els.logoutConfirmOverlay.classList.add("hidden");
+  }
+});
+
+els.confirmLogoutBtn.addEventListener("click", async () => {
+  els.logoutConfirmOverlay.classList.add("hidden");
+  await persistSessionState();
+  setToken("");
+  state.user = null;
+  resetWorkspaceState();
   els.startInterviewOverlay.classList.add("hidden");
+  els.beforeShareOverlay.classList.add("hidden");
+  els.stopConfirmOverlay.classList.add("hidden");
   els.historyDrawerBackdrop.classList.add("hidden");
-  syncTimerUI();
   els.loginOverlay.classList.remove("hidden");
 });
 
 // =========================================================
-// Start Interview Modal (Images 1 & 3)
+// Start Interview & Stop Interview Confirmation Modals
 // =========================================================
 
 function openStartInterviewModal() {
@@ -326,7 +596,7 @@ els.startInterviewForm.addEventListener("submit", async (e) => {
     applyInterviewSession(detail);
     els.startInterviewOverlay.classList.add("hidden");
     els.startInterviewForm.reset();
-    showToast(`Session started: ${detail.full_name} @ ${detail.company} (${detail.interview_round})`);
+    showToast(`Interview started: ${detail.full_name} @ ${detail.company} (${detail.interview_round})`);
   } catch (err) {
     showToast(err.message, true);
   } finally {
@@ -334,35 +604,103 @@ els.startInterviewForm.addEventListener("submit", async (e) => {
   }
 });
 
-async function ensureActiveSession() {
-  if (state.activeInterview) return state.activeInterview;
-  const fallbackName = state.user?.display_name || "Candidate";
-  const detail = await apiFetch("/api/interviews", {
-    method: "POST",
-    body: JSON.stringify({
-      full_name: fallbackName,
-      attended_by: fallbackName,
-      company: "General",
-      interview_round: "L1",
-    }),
-  });
-  applyInterviewSession(detail);
-  return detail;
+els.closeStopModalBtn.addEventListener("click", () => {
+  els.stopConfirmOverlay.classList.add("hidden");
+});
+
+els.stopConfirmOverlay.addEventListener("click", (e) => {
+  if (e.target === els.stopConfirmOverlay) {
+    els.stopConfirmOverlay.classList.add("hidden");
+  }
+});
+
+async function downloadSessionExport(session) {
+  if (!session?.id) return;
+  try {
+    const txt = await apiFetch(`/api/interviews/${session.id}/export`);
+    const blob = new Blob([txt], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const safeName = (session.full_name || "Interview").replace(/[^a-zA-Z0-9]/g, "");
+    const safeCompany = (session.company || "Company").replace(/[^a-zA-Z0-9]/g, "");
+    const safeRound = (session.interview_round || "Round").replace(/[^a-zA-Z0-9]/g, "");
+    const datePart = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 8);
+    a.href = url;
+    a.download = `${safeName}_${safeCompany}_${safeRound}_${datePart}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch {
+    // non-fatal
+  }
 }
+
+els.confirmStopBtn.addEventListener("click", async () => {
+  els.stopConfirmOverlay.classList.add("hidden");
+  await persistSessionState();
+  const completedSession = state.activeInterview;
+  await downloadSessionExport(completedSession);
+  resetWorkspaceState();
+  showToast("Interview stopped and saved to History");
+});
 
 function applyInterviewSession(detail) {
   audioManager.stopAll();
   stopTimerLoop();
   state.activeInterview = detail;
+  state.interviewActive = true;
+  state.timerRunning = true;
   state.elapsedSeconds = detail.duration_seconds || 0;
   localStorage.setItem(ACTIVE_SESSION_KEY, detail.id);
 
   els.transcriptBox.value = detail.transcript || "";
-  els.questionBox.value = "";
-  syncTimerUI();
+  renderTranscriptDisplay();
+
+  const sorted = [...(detail.answers || [])].sort((a, b) => {
+    const ta = new Date(a.created_at || 0).getTime();
+    const tb = new Date(b.created_at || 0).getTime();
+    if (ta !== tb) return ta - tb;
+    return (a.question_number || 0) - (b.question_number || 0);
+  });
+  state.answers = sorted;
+  state.activeAnswerIndex = sorted.length ? sorted.length - 1 : -1;
+
+  syncQuestionCounterFromState();
+  syncQuestionBoxFromActiveAnswer();
+  syncResumePreview();
+
+  syncToolbarUI();
   renderContextPills();
-  renderSavedAnswers(detail.answers || []);
+  renderActiveAnswer();
 }
+
+function syncQuestionBoxFromActiveAnswer() {
+  if (state.activeAnswerIndex >= 0 && state.answers[state.activeAnswerIndex]) {
+    const item = state.answers[state.activeAnswerIndex];
+    const num = item.question_number || state.activeAnswerIndex + 1;
+    els.questionBox.value = `Q${num}: ${item.question}`;
+  } else {
+    els.questionBox.value = "";
+  }
+}
+
+function syncResumePreview() {
+  const docs = state.activeInterview?.documents || [];
+  if (!docs.length || state.resumeMinimized) {
+    els.extractedResumeWrap.classList.add("hidden");
+    return;
+  }
+  const latest = docs[0];
+  els.extractedResumeTitle.textContent = `${latest.filename} (${latest.char_count.toLocaleString()} chars)`;
+  els.extractedResumeText.textContent = latest.preview || "";
+  els.extractedResumeWrap.classList.remove("hidden");
+}
+
+els.hideResumeBtn.addEventListener("click", () => {
+  state.resumeMinimized = true;
+  syncResumePreview();
+});
 
 function renderContextPills() {
   const s = state.activeInterview;
@@ -379,14 +717,22 @@ function renderContextPills() {
 
   const docs = s.documents || [];
   els.uploadCountBadge.classList.toggle("hidden", docs.length === 0);
-  els.uploadTriggerBtn.title = docs.length
-    ? `Uploaded: ${docs.map((d) => d.filename).join(", ")}`
-    : "Upload Resume / Job Description (PDF, DOCX, TXT, MD)";
 
   for (const doc of docs) {
     const chip = document.createElement("span");
     chip.className = "ctx-chip doc-chip";
-    chip.innerHTML = `<span>${escapeText(doc.filename)}</span>`;
+    const labelBtn = document.createElement("span");
+    labelBtn.textContent = doc.filename;
+    labelBtn.style.cursor = "pointer";
+    labelBtn.title = "Click to toggle preview";
+    labelBtn.addEventListener("click", () => {
+      state.resumeMinimized = !state.resumeMinimized;
+      els.extractedResumeTitle.textContent = `${doc.filename} (${doc.char_count.toLocaleString()} chars)`;
+      els.extractedResumeText.textContent = doc.preview || "";
+      els.extractedResumeWrap.classList.toggle("hidden", state.resumeMinimized);
+    });
+    chip.appendChild(labelBtn);
+
     const rmBtn = document.createElement("button");
     rmBtn.type = "button";
     rmBtn.className = "chip-remove";
@@ -397,6 +743,7 @@ function renderContextPills() {
         await apiFetch(`/api/interviews/${s.id}/documents/${doc.id}`, { method: "DELETE" });
         s.documents = s.documents.filter((d) => d.id !== doc.id);
         renderContextPills();
+        syncResumePreview();
         showToast(`Removed ${doc.filename}`);
       } catch (err) {
         showToast(err.message, true);
@@ -433,10 +780,16 @@ function scheduleSessionSync() {
   }, 900);
 }
 
-els.transcriptBox.addEventListener("input", scheduleSessionSync);
+els.transcriptBox.addEventListener("input", () => {
+  syncQuestionCounterFromState();
+  scheduleSessionSync();
+});
 
 els.clearTranscriptBtn.addEventListener("click", async () => {
   els.transcriptBox.value = "";
+  state.currentQuestionNumber = state.answers.length + 1;
+  state.ignoreTranscriptUntil = Date.now() + 1000;
+  renderTranscriptDisplay();
   if (state.activeInterview) {
     state.activeInterview.transcript = "";
     await persistSessionState();
@@ -444,51 +797,70 @@ els.clearTranscriptBtn.addEventListener("click", async () => {
 });
 
 // =========================================================
-// Toolbar Buttons (Start/Timer, Upload, Mode, Screen Audio)
+// Toolbar Buttons (Start/Stop Timer, Upload, Mode, Screen Share)
 // =========================================================
 
-els.startTimerBtn.addEventListener("click", async () => {
-  if (!state.activeInterview) {
-    await ensureActiveSession();
+els.startTimerBtn.addEventListener("click", () => {
+  if (!state.user) {
+    els.loginOverlay.classList.remove("hidden");
+    showToast("Please sign in first.", true);
+    return;
   }
-  if (state.isRecording) {
-    audioManager.stopRecording();
-    await persistSessionState();
+  if (!state.interviewActive) {
+    openStartInterviewModal();
   } else {
-    await audioManager.startRecording();
+    els.stopConfirmOverlay.classList.remove("hidden");
   }
 });
 
 els.screenAudioBtn.addEventListener("click", async () => {
-  if (!state.activeInterview) {
-    await ensureActiveSession();
+  if (!state.user) {
+    els.loginOverlay.classList.remove("hidden");
+    showToast("Please sign in first.", true);
+    return;
   }
-  const active = await audioManager.toggleScreenAudio();
-  if (active) {
-    showToast("Meeting tab / system audio connected");
+  if (!state.interviewActive || !state.timerRunning) {
+    showToast("Click Start and fill interview details first before sharing screen.", true);
+    openStartInterviewModal();
+    return;
+  }
+
+  if (!audioManager.hasScreenAudio) {
+    openBeforeShareModal();
+  } else if (state.isRecording) {
+    audioManager.pauseTranscribing();
+    showToast("Audio paused (screen stays shared)");
+  } else {
+    audioManager.resumeTranscribing();
+    showToast("Audio resumed");
   }
 });
 
 els.uploadTriggerBtn.addEventListener("click", () => {
+  if (!state.interviewActive || !state.timerRunning) {
+    showToast("Click Start and fill interview details first.", true);
+    return;
+  }
   els.fileInput.click();
 });
 
 els.fileInput.addEventListener("change", async (e) => {
   const file = e.target.files?.[0];
   els.fileInput.value = "";
-  if (!file) return;
+  if (!file || !state.activeInterview) return;
 
   try {
-    const session = await ensureActiveSession();
     const formData = new FormData();
     formData.append("file", file);
     showToast(`Uploading ${file.name}...`);
-    const doc = await apiFetch(`/api/interviews/${session.id}/documents`, {
+    const doc = await apiFetch(`/api/interviews/${state.activeInterview.id}/documents`, {
       method: "POST",
       body: formData,
     });
-    session.documents = [doc, ...(session.documents || [])];
+    state.activeInterview.documents = [doc, ...(state.activeInterview.documents || [])];
+    state.resumeMinimized = false;
     renderContextPills();
+    syncResumePreview();
     showToast(`Loaded ${doc.filename} (${doc.char_count.toLocaleString()} chars)`);
   } catch (err) {
     showToast(err.message || "File upload failed", true);
@@ -504,24 +876,60 @@ els.modeSelect.addEventListener("change", () => {
 });
 
 // =========================================================
-// Answer Generation & Streaming Cards
+// Pagination & AnswerBox Rendering (AnswerBox.js Parity)
 // =========================================================
 
-function renderSavedAnswers(answers) {
-  els.answersFeed.innerHTML = "";
-  for (const ans of answers) {
-    const card = buildAnswerCard({
-      question: ans.question,
-      mode: ans.mode,
-      modelUsed: ans.model_used,
-      latencyMs: ans.latency_ms,
-      reasoningText: ans.reasoning_text,
-      answerText: ans.answer_text,
-      streaming: false,
-    });
-    els.answersFeed.appendChild(card.root);
+function updatePaginationBar() {
+  const total = state.answers.length;
+  if (total === 0 || state.activeAnswerIndex < 0) {
+    els.answerPaginationBar.classList.add("hidden");
+    return;
   }
+  els.answerPaginationBar.classList.remove("hidden");
+  const currentNum = state.activeAnswerIndex + 1;
+  els.answerCounter.textContent = `Answer ${currentNum} of ${total}`;
+  els.prevAnswerBtn.disabled = state.activeAnswerIndex <= 0;
+  els.nextAnswerBtn.disabled = state.activeAnswerIndex >= total - 1;
 }
+
+function renderActiveAnswer() {
+  updatePaginationBar();
+  els.answersFeed.innerHTML = "";
+
+  if (state.activeAnswerIndex < 0 || !state.answers[state.activeAnswerIndex]) {
+    return null;
+  }
+
+  const item = state.answers[state.activeAnswerIndex];
+  const card = buildAnswerCard({
+    question: item.question,
+    mode: item.mode,
+    modelUsed: item.model_used,
+    latencyMs: item.latency_ms ?? null,
+    reasoningText: item.reasoning_text || "",
+    answerText: item.answer_text || "",
+    keywords: item.keywords || [],
+    streaming: Boolean(item._streaming),
+  });
+  els.answersFeed.appendChild(card.root);
+  return card;
+}
+
+els.prevAnswerBtn.addEventListener("click", () => {
+  if (state.activeAnswerIndex > 0) {
+    state.activeAnswerIndex -= 1;
+    syncQuestionBoxFromActiveAnswer();
+    renderActiveAnswer();
+  }
+});
+
+els.nextAnswerBtn.addEventListener("click", () => {
+  if (state.activeAnswerIndex < state.answers.length - 1) {
+    state.activeAnswerIndex += 1;
+    syncQuestionBoxFromActiveAnswer();
+    renderActiveAnswer();
+  }
+});
 
 function buildAnswerCard({
   question,
@@ -530,42 +938,56 @@ function buildAnswerCard({
   latencyMs = null,
   reasoningText = "",
   answerText = "",
+  keywords = [],
   streaming = true,
 }) {
-  const root = document.createElement("article");
-  root.className = "answer-card";
+  const root = document.createElement("div");
+  root.className = "answer-stage-wrap";
 
-  const modeClass = mode.toLowerCase();
+  const modeClass = (mode || "Ultrafast").toLowerCase();
+  const timeText = typeof latencyMs === "number" ? `Time taken: ${(latencyMs / 1000).toFixed(2)} seconds` : "";
+
   root.innerHTML = `
-    <div class="answer-card-header">
-      <h3 class="answer-question-title">${escapeText(question)}</h3>
-      <div class="answer-meta-row">
-        <span class="mode-badge ${modeClass}">${escapeText(mode)}</span>
-        <span class="meta-pill model-pill">${escapeText(modelUsed || "Groq")}</span>
-        <span class="meta-pill latency-pill ${latencyMs === null ? "hidden" : ""}">${latencyMs ?? 0} ms</span>
-        <button type="button" class="copy-btn answer-copy-btn">Copy</button>
+    <article class="answer-card">
+      <div class="answer-card-header">
+        <h3 class="answer-section-label">Question:</h3>
+        <div class="answer-meta-row">
+          <span class="mode-badge ${modeClass}">${escapeText(mode)}</span>
+          <span class="meta-pill model-pill">${escapeText(modelUsed || "gemini-4-hydrogen")}</span>
+          <button type="button" class="copy-btn answer-copy-btn">Copy</button>
+        </div>
       </div>
-    </div>
-    <details class="reasoning-details ${reasoningText ? "" : "hidden"}">
-      <summary>Reasoning Trace</summary>
-      <div class="reasoning-body">${escapeText(reasoningText)}</div>
-    </details>
-    <div class="answer-markdown ${streaming ? "streaming-cursor" : ""}"></div>
+
+      <ul class="answer-question-list">
+        <li class="answer-question-item">${escapeText(question)}</li>
+      </ul>
+
+      <h3 class="answer-section-label">Answer:</h3>
+
+      <details class="reasoning-details ${reasoningText ? "" : "hidden"}">
+        <summary>Reasoning Trace</summary>
+        <div class="reasoning-body">${escapeText(reasoningText)}</div>
+      </details>
+
+      <div class="answer-markdown ${streaming ? "streaming-cursor" : ""}"></div>
+    </article>
+    <div class="answer-footer-time ${timeText ? "" : "hidden"}">${escapeText(timeText)}</div>
   `;
 
-  const titleEl = root.querySelector(".answer-question-title");
+  const questionItemEl = root.querySelector(".answer-question-item");
   const modelEl = root.querySelector(".model-pill");
-  const latencyEl = root.querySelector(".latency-pill");
   const reasoningDetails = root.querySelector(".reasoning-details");
   const reasoningBody = root.querySelector(".reasoning-body");
   const markdownEl = root.querySelector(".answer-markdown");
   const copyBtn = root.querySelector(".answer-copy-btn");
+  const footerTimeEl = root.querySelector(".answer-footer-time");
 
   let rawAnswer = answerText;
   let rawReasoning = reasoningText;
+  let activeKeywords = Array.isArray(keywords) ? keywords : [];
 
   const paintAnswer = () => {
-    markdownEl.innerHTML = renderMarkdown(rawAnswer);
+    markdownEl.innerHTML = renderMarkdown(rawAnswer, activeKeywords);
     markdownEl.querySelectorAll(".code-copy-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const codeText = btn.closest(".code-block-wrap")?.querySelector("code")?.textContent || "";
@@ -592,9 +1014,12 @@ function buildAnswerCard({
 
   return {
     root,
-    setMeta({ question: q, model }) {
-      if (q) titleEl.textContent = q;
+    setMeta({ question: q, model, keywords: kws }) {
+      if (q) questionItemEl.textContent = q;
       if (model) modelEl.textContent = model;
+      if (Array.isArray(kws) && kws.length) {
+        activeKeywords = kws;
+      }
     },
     appendReasoning(txt) {
       rawReasoning += txt;
@@ -605,15 +1030,18 @@ function buildAnswerCard({
       rawAnswer += txt;
       paintAnswer();
     },
-    finish({ latencyMs: ms, answerText: finalAnswer }) {
+    finish({ latencyMs: ms, answerText: finalAnswer, keywords: finalKws }) {
       markdownEl.classList.remove("streaming-cursor");
+      if (Array.isArray(finalKws) && finalKws.length) {
+        activeKeywords = finalKws;
+      }
       if (finalAnswer) {
         rawAnswer = finalAnswer;
-        paintAnswer();
       }
+      paintAnswer();
       if (typeof ms === "number") {
-        latencyEl.textContent = `${ms} ms`;
-        latencyEl.classList.remove("hidden");
+        footerTimeEl.textContent = `Time taken: ${(ms / 1000).toFixed(2)} seconds`;
+        footerTimeEl.classList.remove("hidden");
       }
     },
     fail(errMsg) {
@@ -623,18 +1051,57 @@ function buildAnswerCard({
   };
 }
 
-async function generateAnswer(source) {
-  const transcript = els.transcriptBox.value.trim();
-  const question = els.questionBox.value.trim();
+// =========================================================
+// Answer Generation & SSE Streaming
+// =========================================================
 
-  if (source === "question" && !question && !transcript) {
-    showToast("Type or paste a question first.", true);
-    els.questionBox.focus();
+async function generateAnswer(source) {
+  if (!state.user) {
+    els.loginOverlay.classList.remove("hidden");
+    showToast("Please sign in first.", true);
     return;
   }
-  if (!transcript && !question) {
-    showToast("Speak, capture audio, or type a question before creating an answer.", true);
+  if (!state.interviewActive || !state.activeInterview) {
+    showToast("Click Start and fill interview details first.", true);
+    openStartInterviewModal();
     return;
+  }
+
+  let payloadTranscript = els.transcriptBox.value;
+  let payloadQuestion = "";
+  let payloadQuestionNumber = null;
+
+  if (source === "transcript") {
+    const captured = captureAndAdvanceTranscriptQuestion();
+    if (!captured) {
+      const typedFallback = els.questionBox.value.trim();
+      if (!typedFallback) {
+        showToast("Share screen audio or type a question before creating an answer.", true);
+        return;
+      }
+      const qMatch = typedFallback.match(/^Q(\d+):\s*([\s\S]*)$/);
+      payloadQuestion = qMatch ? qMatch[2].trim() : typedFallback;
+      payloadQuestionNumber = qMatch ? parseInt(qMatch[1], 10) : state.answers.length + 1;
+    } else {
+      payloadTranscript = captured.transcriptSnapshot;
+      payloadQuestion = captured.text;
+      payloadQuestionNumber = captured.number;
+    }
+  } else {
+    const typed = els.questionBox.value.trim();
+    if (!typed && !payloadTranscript.trim()) {
+      showToast("Type or paste a question first.", true);
+      els.questionBox.focus();
+      return;
+    }
+    const qMatch = typed.match(/^Q(\d+):\s*([\s\S]*)$/);
+    if (qMatch) {
+      payloadQuestionNumber = parseInt(qMatch[1], 10);
+      payloadQuestion = qMatch[2].trim();
+    } else {
+      payloadQuestionNumber = state.answers.length + 1;
+      payloadQuestion = typed;
+    }
   }
 
   if (state.activeAbortController) {
@@ -643,16 +1110,27 @@ async function generateAnswer(source) {
   const abortController = new AbortController();
   state.activeAbortController = abortController;
 
-  const session = await ensureActiveSession();
+  const session = state.activeInterview;
   const mode = els.modeSelect.value || "Ultrafast";
-  const initialLabel = question || "Analyzing live interview transcript...";
+  const initialLabel = payloadQuestion || "Analyzing live interview transcript...";
 
-  const card = buildAnswerCard({
+  const draftEntry = {
+    id: `draft-${Date.now()}`,
     question: initialLabel,
+    question_number: payloadQuestionNumber || state.answers.length + 1,
     mode,
-    streaming: true,
-  });
-  els.answersFeed.prepend(card.root);
+    model_used: "gemini-4-hydrogen",
+    reasoning_text: "",
+    answer_text: "",
+    keywords: [],
+    latency_ms: null,
+    _streaming: true,
+  };
+
+  state.answers.push(draftEntry);
+  state.activeAnswerIndex = state.answers.length - 1;
+  const activeIdx = state.activeAnswerIndex;
+  const card = renderActiveAnswer();
 
   els.createAnswerBtn.disabled = true;
   els.searchQuestionBtn.disabled = true;
@@ -662,22 +1140,52 @@ async function generateAnswer(source) {
       {
         interview_id: session.id,
         mode,
-        transcript: els.transcriptBox.value,
-        question: els.questionBox.value,
+        transcript: payloadTranscript,
+        question: payloadQuestion,
+        question_number: draftEntry.question_number,
         source,
       },
       {
-        onMeta: (meta) => card.setMeta(meta),
-        onReasoning: ({ text }) => card.appendReasoning(text),
-        onDelta: ({ text }) => card.appendAnswer(text),
+        onMeta: (meta) => {
+          draftEntry.model_used = meta.model || draftEntry.model_used;
+          draftEntry.question = meta.question || draftEntry.question;
+          draftEntry.question_number = meta.question_number || draftEntry.question_number;
+          draftEntry.keywords = meta.keywords || [];
+          if (state.activeAnswerIndex === activeIdx && card) {
+            card.setMeta(meta);
+          }
+        },
+        onReasoning: ({ text }) => {
+          draftEntry.reasoning_text += text;
+          if (state.activeAnswerIndex === activeIdx && card) {
+            card.appendReasoning(text);
+          }
+        },
+        onDelta: ({ text }) => {
+          draftEntry.answer_text += text;
+          if (state.activeAnswerIndex === activeIdx && card) {
+            card.appendAnswer(text);
+          }
+        },
         onSaved: (saved) => {
-          card.finish({ latencyMs: saved.latency_ms, answerText: saved.answer_text });
+          state.answers[activeIdx] = { ...saved, _streaming: false };
           if (state.activeInterview) {
             state.activeInterview.answers = [saved, ...(state.activeInterview.answers || [])];
           }
+          if (state.activeAnswerIndex === activeIdx && card) {
+            card.finish({
+              latencyMs: saved.latency_ms,
+              answerText: saved.answer_text,
+              keywords: saved.keywords || [],
+            });
+          }
+          updatePaginationBar();
         },
         onError: ({ detail }) => {
-          card.fail(detail || "Answer generation failed.");
+          draftEntry._streaming = false;
+          if (state.activeAnswerIndex === activeIdx && card) {
+            card.fail(detail || "Answer generation failed.");
+          }
           showToast(detail || "Answer generation failed.", true);
         },
       },
@@ -685,7 +1193,10 @@ async function generateAnswer(source) {
     );
   } catch (err) {
     if (err.name !== "AbortError") {
-      card.fail(err.message || "Connection interrupted.");
+      draftEntry._streaming = false;
+      if (state.activeAnswerIndex === activeIdx && card) {
+        card.fail(err.message || "Connection interrupted.");
+      }
       showToast(err.message || "Failed to generate answer.", true);
     }
   } finally {
@@ -700,7 +1211,7 @@ async function generateAnswer(source) {
 els.createAnswerBtn.addEventListener("click", () => generateAnswer("transcript"));
 els.searchQuestionBtn.addEventListener("click", () => generateAnswer("question"));
 els.questionBox.addEventListener("keydown", (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+  if (e.key === "Enter" && !e.shiftKey && els.questionBox.value.trim().length >= 2) {
     e.preventDefault();
     generateAnswer("question");
   }
@@ -759,29 +1270,14 @@ async function loadHistoryList(query = "") {
       });
 
       card.querySelector(".export-btn").addEventListener("click", async () => {
-        try {
-          const txt = await apiFetch(`/api/interviews/${item.id}/export`);
-          const blob = new Blob([txt], { type: "text/plain;charset=utf-8" });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement("a");
-          a.href = url;
-          a.download = `interview_${item.full_name}_${item.company}_${item.interview_round}.txt`;
-          a.click();
-          URL.revokeObjectURL(url);
-        } catch (err) {
-          showToast(err.message, true);
-        }
+        await downloadSessionExport(item);
       });
 
       card.querySelector(".delete-btn").addEventListener("click", async () => {
         try {
           await apiFetch(`/api/interviews/${item.id}`, { method: "DELETE" });
           if (state.activeInterview?.id === item.id) {
-            state.activeInterview = null;
-            localStorage.removeItem(ACTIVE_SESSION_KEY);
-            els.transcriptBox.value = "";
-            els.answersFeed.innerHTML = "";
-            renderContextPills();
+            resetWorkspaceState();
           }
           await loadHistoryList(els.historySearchInput.value.trim());
           showToast("Session deleted");
@@ -825,6 +1321,8 @@ els.historySearchInput.addEventListener("input", () => {
 // =========================================================
 
 async function initApp() {
+  syncToolbarUI();
+  renderTranscriptDisplay();
   try {
     const cfg = await apiFetch("/api/auth/config");
     els.demoLoginWrap.classList.toggle("hidden", !cfg?.allow_demo_login);

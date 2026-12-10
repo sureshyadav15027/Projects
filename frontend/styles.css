@@ -399,24 +399,136 @@ body {
 }
 
 .circle-icon-btn.active-source {
-  background: #20c97a;
-  box-shadow: 0 0 0 3px rgba(32, 201, 122, 0.35);
+  background: var(--coral-red);
+  box-shadow: 0 0 0 3px rgba(255, 82, 87, 0.35);
+}
+
+.circle-icon-btn.active-source:hover {
+  background: var(--coral-red-hover);
+}
+
+.circle-icon-btn.paused-source {
+  background: #faad14;
+  box-shadow: 0 0 0 3px rgba(250, 173, 20, 0.32);
+}
+
+.circle-icon-btn.paused-source:hover {
+  background: #e29809;
+}
+
+.circle-icon-btn.locked,
+.upload-dashed-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .logout-btn {
   padding: 0 18px;
 }
 
-/* Transcript Box */
+/* Transcript Box & Styled Q1/Q2 Display */
+.extracted-resume-wrap {
+  margin-bottom: 10px;
+  border: 1px solid rgba(56, 182, 255, 0.4);
+  border-radius: 8px;
+  background: #ffffff;
+  color: #1c2230;
+  padding: 10px 12px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.extracted-resume-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: #1c2230;
+  margin-bottom: 6px;
+}
+
+.resume-toggle-mini {
+  border: 1px solid #cbd3e3;
+  background: #f4f7fc;
+  color: #1f2a44;
+  border-radius: 5px;
+  padding: 2px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.extracted-resume-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .transcript-wrap {
   position: relative;
+}
+
+.transcript-edit-btn {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 3;
+  border: 1px solid rgba(56, 182, 255, 0.35);
+  background: rgba(20, 24, 46, 0.85);
+  color: #9ecbff;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.transcript-edit-btn:hover {
+  border-color: var(--sky-blue);
+  color: #ffffff;
+}
+
+.transcript-display {
+  width: 100%;
+  height: 295px;
+  overflow-y: auto;
+  background-color: #1E1E3F;
+  border: 2px solid var(--sky-blue);
+  border-radius: 8px;
+  padding: 14px 14px 28px;
+  color: #ffffff;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.transcript-display.empty::before {
+  content: "Live screen-audio transcript will appear here (Q1:, Q2:, ...)";
+  color: #6b7694;
+  font-size: 13.5px;
+}
+
+.transcript-q-line {
+  margin-bottom: 8px;
+}
+
+.transcript-q-num {
+  color: #FFD166;
+  font-weight: 700;
+  margin-right: 6px;
 }
 
 .transcript-box {
   width: 100%;
   height: 295px;
-  background-color: var(--bg-navy);
-  border: 1.5px solid var(--border-blue);
+  background-color: #1E1E3F;
+  border: 2px solid var(--sky-blue);
   border-radius: 8px;
   padding: 12px 13px;
   color: var(--text-light);
@@ -600,6 +712,184 @@ body {
   background: rgba(56, 182, 255, 0.08);
 }
 
+/* Before You Share Modal */
+.share-modal-card {
+  max-width: 440px;
+}
+
+.share-intro {
+  margin: -8px 0 14px;
+  font-family: Georgia, "Times New Roman", Times, serif;
+  font-size: 14.5px;
+  color: #2c3345;
+  line-height: 1.5;
+}
+
+.share-steps {
+  margin: 0 0 16px 20px;
+  padding: 0;
+  font-family: Georgia, "Times New Roman", Times, serif;
+  font-size: 14.5px;
+  color: #1c2230;
+  line-height: 1.75;
+}
+
+.share-warning-box {
+  background: #fffbeb;
+  border: 1px solid #f4dc95;
+  border-radius: 8px;
+  padding: 11px 14px;
+  margin-bottom: 18px;
+  font-family: Georgia, "Times New Roman", Times, serif;
+  font-size: 13.5px;
+  color: #79560a;
+  line-height: 1.48;
+}
+
+.share-modal-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.share-now-btn {
+  flex: 1;
+  margin-top: 0;
+}
+
+.modal-cancel-btn {
+  height: 44px;
+  padding: 0 20px;
+  border: 1px solid #d4d9e4;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #2f3748;
+  font-size: 14.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.modal-cancel-btn:hover {
+  background: #f4f6fa;
+}
+
+/* Stop & Logout Confirmation Modals */
+.confirm-modal-card {
+  text-align: center;
+  max-width: 420px;
+}
+
+.confirm-danger-title {
+  margin: 12px 0 14px;
+  font-family: Georgia, "Times New Roman", Times, serif;
+  font-size: 22px;
+  font-weight: 700;
+  color: #ff4d4f;
+}
+
+.confirm-subtitle {
+  margin: 0 0 22px;
+  font-size: 15px;
+  color: #333333;
+  line-height: 1.55;
+}
+
+.danger-confirm-btn {
+  border: none;
+  border-radius: 8px;
+  background: #ff4d4f;
+  color: #ffffff;
+  padding: 12px 32px;
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(255, 77, 79, 0.25);
+  transition: background-color 0.15s ease;
+}
+
+.danger-confirm-btn:hover {
+  background: #ea3e44;
+}
+
+/* Pagination Bar & Answer Stage (Images 2 & 3) */
+.answer-pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.pagination-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: #0d1122;
+  border: 1px solid rgba(47, 134, 228, 0.35);
+}
+
+.page-arrow-btn {
+  border: none;
+  background: transparent;
+  color: #edf2ff;
+  font-size: 12px;
+  line-height: 1;
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.page-arrow-btn:hover:not(:disabled) {
+  color: var(--sky-blue);
+  background: rgba(56, 182, 255, 0.12);
+}
+
+.page-arrow-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.answer-counter {
+  font-size: 13px;
+  font-weight: 500;
+  color: #c9d4ef;
+}
+
+.answer-section-label {
+  margin: 0 0 8px;
+  font-family: Georgia, "Times New Roman", Times, serif;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--sky-blue);
+}
+
+.answer-question-list {
+  margin: 0 0 16px 20px;
+  padding: 0;
+  color: #eef3ff;
+  font-size: 14.5px;
+  line-height: 1.55;
+}
+
+.answer-footer-time {
+  margin-top: 10px;
+  padding-top: 6px;
+  font-family: Georgia, "Times New Roman", Times, serif;
+  font-size: 13px;
+  color: #c2cce6;
+}
+
+.kw-highlight {
+  background: rgba(255, 209, 76, 0.18);
+  color: #FFD14C;
+  font-weight: 700;
+  padding: 0 3px;
+  border-radius: 3px;
+}
+
 /* Answers Feed */
 .answers-feed {
   display: flex;
@@ -609,10 +899,13 @@ body {
 }
 
 .answer-card {
-  background: #1a203b;
-  border: 1px solid rgba(47, 134, 228, 0.35);
-  border-radius: 10px;
+  background: #1E1E3F;
+  border: 2px solid #38b6ff;
+  border-radius: 8px;
   padding: 16px 20px;
+  min-height: 100px;
+  resize: both;
+  overflow: auto;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
 }
 
@@ -727,9 +1020,15 @@ body {
   font-weight: 700;
 }
 
-.answer-markdown h1 { font-size: 18px; }
-.answer-markdown h2 { font-size: 16px; }
-.answer-markdown h3 { font-size: 15px; color: #80d4ff; }
+.answer-markdown h1 { font-size: 1.35em; color: #4ADE80; }
+.answer-markdown h2 { font-size: 1.15em; color: #4ADE80; }
+.answer-markdown h3 { font-size: 1.05em; color: #4ADE80; }
+
+.answer-markdown .lead-in-heading {
+  margin: 12px 0 6px;
+  color: #4ADE80;
+  font-weight: 600;
+}
 
 .answer-markdown p {
   margin: 0 0 10px;
@@ -752,24 +1051,24 @@ body {
 }
 
 .answer-markdown strong {
-  color: #ffffff;
+  color: #FFD14C;
 }
 
 .answer-markdown code {
   font-family: Consolas, "Courier New", monospace;
-  font-size: 13px;
+  font-size: 13.5px;
   background: rgba(255, 255, 255, 0.08);
   padding: 1px 5px;
   border-radius: 4px;
-  color: #8ad8ff;
+  color: #FFD14C;
 }
 
 .code-block-wrap {
   position: relative;
   margin: 10px 0 14px;
-  background: #0d1122;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 8px;
+  background: #14142E;
+  border: 1px solid #33335c;
+  border-radius: 6px;
   overflow: hidden;
 }
 
@@ -796,7 +1095,8 @@ body {
 .code-block-wrap pre code {
   background: none;
   padding: 0;
-  color: inherit;
+  color: #FFD14C;
+  font-weight: 700;
 }
 
 .streaming-cursor::after {

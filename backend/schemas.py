@@ -90,11 +90,13 @@ class AnswerResponse(BaseModel):
 
     id: str
     question: str
+    question_number: int = 1
     mode: str
     model_used: str
     source: str
     reasoning_text: str
     answer_text: str
+    keywords: list[str] = Field(default_factory=list)
     latency_ms: int
     created_at: datetime
 
@@ -132,10 +134,11 @@ class InterviewDetailResponse(BaseModel):
 
 
 class GenerateAnswerRequest(BaseModel):
-    """Request to generate an AI answer via Groq."""
+    """Request to generate an AI answer via Gemini 4 Hydrogen."""
 
     interview_id: str
     mode: ModeLiteral = "Ultrafast"
     transcript: str = ""
     question: str = ""
+    question_number: Optional[int] = Field(default=None, ge=1)
     source: Literal["transcript", "question"] = "transcript"

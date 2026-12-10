@@ -1,5 +1,6 @@
 /**
- * Lightweight, XSS-safe Markdown renderer with fenced code blocks and inline formatting.
+ * Lightweight, XSS-safe Markdown renderer with fenced code blocks,
+ * inline formatting, and yellow hybrid-retrieval keyword highlighting.
  */
 
 function escapeHtml(str) {
@@ -9,6 +10,10 @@ function escapeHtml(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function formatInline(raw) {
@@ -102,6 +107,16 @@ function renderTextSegment(segment) {
     }
 
     closeLists();
+    // Short lead-in lines ending with ":" act as section headings (AnswerBox.js parity)
+    if (
+      trimmed.endsWith(":") &&
+      trimmed.length <= 120 &&
+      !trimmed.startsWith("Question:") &&
+      !trimmed.startsWith("Answer:")
+    ) {
+      out.push(`<p class="lead-in-heading">${formatInline(trimmed)}</p>`);
+      continue;
+    }
     out.push(`<p>${formatInline(trimmed)}</p>`);
   }
 
@@ -109,7 +124,75 @@ function renderTextSegment(segment) {
   return out.join("");
 }
 
-export function renderMarkdown(markdownText) {
+function buildKeywordRegex(keywords) {
+  const cleaned = [];
+  const seen = new Set();
+  for (const raw of keywords || []) {
+    const kw = String(raw || "").trim();
+    if (kw.length < 2) continue;
+    const low = kw.toLowerCase();
+    if (seen.has(low)) continue;
+    seen.add(low);
+    cleaned.push(kw);
+  }
+  if (!cleaned.length) return null;
+
+  cleaned.sort((a, b) => b.length - a.length);
+  const pattern = cleaned.map((kw) => escapeRegExp(kw)).join("|");
+  try {
+    return new RegExp(`(?<![A-Za-z0-9])(${pattern})(?![A-Za-z0-9])`, "gi");
+  } catch {
+    return new RegExp(`(${pattern})`, "gi");
+  }
+}
+
+function applyKeywordHighlights(html, keywords) {
+  const regex = buildKeywordRegex(keywords);
+  if (!regex || typeof document === "undefined") return html;
+
+  const container = document.createElement("div");
+  container.innerHTML = html;
+
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  const textNodes = [];
+  let node;
+  while ((node = walker.nextNode())) {
+    const parent = node.parentElement;
+    if (!parent) continue;
+    if (parent.closest("pre, code, mark, button")) continue;
+    if (!node.nodeValue || !node.nodeValue.trim()) continue;
+    textNodes.push(node);
+  }
+
+  for (const textNode of textNodes) {
+    const value = textNode.nodeValue;
+    regex.lastIndex = 0;
+    if (!regex.test(value)) continue;
+
+    regex.lastIndex = 0;
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    let match;
+    while ((match = regex.exec(value)) !== null) {
+      if (match.index > last) {
+        frag.appendChild(document.createTextNode(value.slice(last, match.index)));
+      }
+      const mark = document.createElement("mark");
+      mark.className = "kw-highlight";
+      mark.textContent = match[0];
+      frag.appendChild(mark);
+      last = regex.lastIndex;
+    }
+    if (last < value.length) {
+      frag.appendChild(document.createTextNode(value.slice(last)));
+    }
+    textNode.parentNode.replaceChild(frag, textNode);
+  }
+
+  return container.innerHTML;
+}
+
+export function renderMarkdown(markdownText, keywords = []) {
   const source = String(markdownText || "").replace(/【\d+†[^】]*】/g, "");
   if (!source.trim()) return "";
 
@@ -137,5 +220,5 @@ export function renderMarkdown(markdownText) {
     parts.push(renderTextSegment(source.slice(lastIndex)));
   }
 
-  return parts.join("");
+  return applyKeywordHighlights(parts.join(""), keywords);
 }

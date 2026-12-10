@@ -1,4 +1,4 @@
-"""Groq AI streaming answer generation and Whisper audio transcription endpoints."""
+"""Google Gemini (gemini-4-hydrogen) streaming answer generation and audio transcription endpoints."""
 
 import json
 import time
@@ -14,8 +14,13 @@ from backend.config import get_settings
 from backend.database import SessionLocal, get_db
 from backend.models import AnswerRecord, InterviewSession, User
 from backend.schemas import AnswerResponse, GenerateAnswerRequest
-from backend.services.groq_client import GroqServiceError, groq_client
-from backend.services.prompt_builder import build_messages, derive_question_label
+from backend.services.gemini_client import GeminiServiceError, gemini_client
+from backend.services.hybrid_retriever import extract_answer_keywords, hybrid_retrieve
+from backend.services.prompt_builder import (
+    build_messages,
+    derive_question_label,
+    extract_latest_numbered_question,
+)
 
 router = APIRouter(prefix="/api/copilot", tags=["copilot"])
 
@@ -26,18 +31,21 @@ def _sse(event: str, payload: dict) -> str:
 
 @router.get("/models")
 async def get_models(current_user: User = Depends(get_current_user)) -> dict:
-    """Return resolved Groq model candidates for each copilot mode."""
+    """Return configured Gemini 4 Hydrogen model and thinking levels per mode."""
     settings = get_settings()
-    ultrafast = await groq_client.resolve_models_for_mode("Ultrafast")
-    reasoning = await groq_client.resolve_models_for_mode("Reasoning")
-    research = await groq_client.resolve_models_for_mode("Research")
+    model_id = gemini_client.resolve_model()
     return {
-        "groq_configured": settings.has_groq_key,
-        "whisper_model": settings.groq_whisper_model,
+        "gemini_configured": settings.has_gemini_key,
+        "stt_model": model_id,
         "modes": {
-            "Ultrafast": ultrafast[0] if ultrafast else "",
-            "Reasoning": reasoning[0] if reasoning else "",
-            "Research": research[0] if research else "",
+            "Ultrafast": model_id,
+            "Reasoning": model_id,
+            "Research": model_id,
+        },
+        "thinking_levels": {
+            "Ultrafast": gemini_client.thinking_level_for_mode("Ultrafast"),
+            "Reasoning": gemini_client.thinking_level_for_mode("Reasoning"),
+            "Research": gemini_client.thinking_level_for_mode("Research"),
         },
     }
 
@@ -49,7 +57,7 @@ async def transcribe_audio(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Transcribe an audio segment using Groq Whisper."""
+    """Transcribe an audio segment using Gemini 4 Hydrogen."""
     audio_bytes = await file.read()
     if len(audio_bytes) < 512:
         return {"text": ""}
@@ -70,12 +78,12 @@ async def transcribe_audio(
                 hint_parts.append(session_obj.transcript[-140:])
 
     try:
-        text = await groq_client.transcribe_audio(
+        text = await gemini_client.transcribe_audio(
             audio_bytes=audio_bytes,
             filename=file.filename or "chunk.wav",
             prompt_hint=" ".join(hint_parts),
         )
-    except GroqServiceError as exc:
+    except GeminiServiceError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     return {"text": text}
@@ -112,8 +120,20 @@ async def stream_answer(
         db.commit()
 
     documents = [(d.filename, d.content_text) for d in session_obj.documents]
-    recent_qa = [(a.question, a.answer_text) for a in session_obj.answers[:3]]
+    # Keep conversational memory in chronological order (Q1 -> Q2 -> ...)
+    recent_qa = [(a.question, a.answer_text) for a in reversed(session_obj.answers[:6])]
+
+    latest_num, _ = extract_latest_numbered_question(payload.transcript)
+    question_number = payload.question_number or latest_num or (len(session_obj.answers) + 1)
     question_label = derive_question_label(payload.question, payload.transcript)
+
+    retrieval = hybrid_retrieve(
+        query=question_label,
+        documents=documents,
+        recent_qa=recent_qa,
+        transcript=payload.transcript,
+        top_k=3,
+    )
 
     messages = build_messages(
         mode=payload.mode,
@@ -125,11 +145,14 @@ async def stream_answer(
         question=payload.question,
         documents=documents,
         recent_qa=recent_qa,
+        retrieved_chunks=retrieval.chunks,
+        priority_keywords=retrieval.keywords,
     )
 
     session_id = session_obj.id
     mode = payload.mode
     source = payload.source
+    initial_keywords = retrieval.keywords
 
     async def event_generator() -> AsyncIterator[str]:
         started = time.perf_counter()
@@ -138,10 +161,19 @@ async def stream_answer(
         answer_parts: list[str] = []
 
         try:
-            async for ev in groq_client.stream_answer(mode=mode, messages=messages):
+            async for ev in gemini_client.stream_answer(mode=mode, messages=messages):
                 if ev.event_type == "meta":
                     model_used = ev.data.get("model", "")
-                    yield _sse("meta", {"model": model_used, "mode": mode, "question": question_label})
+                    yield _sse(
+                        "meta",
+                        {
+                            "model": model_used,
+                            "mode": mode,
+                            "question": question_label,
+                            "question_number": question_number,
+                            "keywords": initial_keywords,
+                        },
+                    )
                 elif ev.event_type == "reasoning":
                     txt = ev.data.get("text", "")
                     reasoning_parts.append(txt)
@@ -163,15 +195,23 @@ async def stream_answer(
                 yield _sse("error", {"detail": "Model returned an empty response. Please try again."})
                 return
 
+            final_keywords = extract_answer_keywords(
+                query=question_label,
+                retrieved_keywords=initial_keywords,
+                answer_text=full_answer,
+            )
+
             with SessionLocal() as write_db:
                 record = AnswerRecord(
                     interview_id=session_id,
                     question=question_label,
+                    question_number=question_number,
                     mode=mode,
-                    model_used=model_used or "groq",
+                    model_used=model_used or "gemini-4-hydrogen",
                     source=source,
                     reasoning_text=full_reasoning,
                     answer_text=full_answer,
+                    keywords_json=json.dumps(final_keywords),
                     latency_ms=latency_ms,
                 )
                 write_db.add(record)
@@ -181,11 +221,13 @@ async def stream_answer(
                 saved = AnswerResponse(
                     id=record.id,
                     question=record.question,
+                    question_number=record.question_number,
                     mode=record.mode,
                     model_used=record.model_used,
                     source=record.source,
                     reasoning_text=record.reasoning_text,
                     answer_text=record.answer_text,
+                    keywords=final_keywords,
                     latency_ms=record.latency_ms,
                     created_at=record.created_at,
                 )
@@ -193,7 +235,7 @@ async def stream_answer(
 
             yield _sse("done", {"latency_ms": latency_ms})
 
-        except GroqServiceError as exc:
+        except GeminiServiceError as exc:
             yield _sse("error", {"detail": str(exc)})
         except Exception as exc:
             yield _sse("error", {"detail": f"Unexpected generation error: {exc}"})

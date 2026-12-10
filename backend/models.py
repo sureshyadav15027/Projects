@@ -95,11 +95,13 @@ class AnswerRecord(Base):
         String(36), ForeignKey("interview_sessions.id", ondelete="CASCADE"), nullable=False, index=True
     )
     question: Mapped[str] = mapped_column(Text, nullable=False)
+    question_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     mode: Mapped[str] = mapped_column(String(30), nullable=False)
     model_used: Mapped[str] = mapped_column(String(120), nullable=False)
     source: Mapped[str] = mapped_column(String(30), default="transcript", nullable=False)
     reasoning_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
     answer_text: Mapped[str] = mapped_column(Text, nullable=False)
+    keywords_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 

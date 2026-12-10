@@ -1,8 +1,8 @@
-"""Copilot SSE answer generation and Whisper transcription endpoint tests."""
+"""Copilot SSE answer generation and Gemini audio transcription endpoint tests."""
 
 from fastapi.testclient import TestClient
 
-from backend.services.groq_client import StreamEvent, groq_client
+from backend.services.gemini_client import StreamEvent, gemini_client
 from tests.conftest import register_and_headers
 
 
@@ -30,11 +30,11 @@ def test_copilot_stream_answer_and_persistence(client: TestClient, monkeypatch):
 
     async def fake_stream_answer(*, mode, messages):
         assert mode == "Reasoning"
-        yield StreamEvent("meta", {"model": "openai/gpt-oss-120b", "mode": mode})
+        yield StreamEvent("meta", {"model": "gemini-4-hydrogen", "mode": mode})
         yield StreamEvent("reasoning", {"text": "Thinking about caching trade-offs..."})
         yield StreamEvent("delta", {"text": "I use Redis with cache-aside and jittered TTLs."})
 
-    monkeypatch.setattr(groq_client, "stream_answer", fake_stream_answer)
+    monkeypatch.setattr(gemini_client, "stream_answer", fake_stream_answer)
 
     with client.stream(
         "POST",
@@ -43,8 +43,9 @@ def test_copilot_stream_answer_and_persistence(client: TestClient, monkeypatch):
         json={
             "interview_id": sid,
             "mode": "Reasoning",
-            "transcript": "Interviewer: How do you prevent cache stampedes?",
-            "question": "",
+            "transcript": "Q1: How do you prevent cache stampedes?\nQ2: ",
+            "question": "How do you prevent cache stampedes?",
+            "question_number": 1,
             "source": "transcript",
         },
     ) as stream_resp:
@@ -57,14 +58,16 @@ def test_copilot_stream_answer_and_persistence(client: TestClient, monkeypatch):
     assert "event: saved" in raw_sse
     assert "Redis with cache-aside" in raw_sse
 
-    # Verify saved answer persisted in session detail
+    # Verify saved answer persisted in session detail with question_number & keywords
     detail = client.get(f"/api/interviews/{sid}", headers=headers).json()
     assert len(detail["answers"]) == 1
     ans = detail["answers"][0]
     assert ans["mode"] == "Reasoning"
-    assert ans["model_used"] == "openai/gpt-oss-120b"
+    assert ans["question_number"] == 1
+    assert ans["model_used"] == "gemini-4-hydrogen"
     assert "Thinking about caching" in ans["reasoning_text"]
     assert "Redis with cache-aside" in ans["answer_text"]
+    assert any("cache" in k.lower() or "redis" in k.lower() for k in ans["keywords"])
 
 
 def test_copilot_transcribe_audio(client: TestClient, monkeypatch):
@@ -74,7 +77,7 @@ def test_copilot_transcribe_audio(client: TestClient, monkeypatch):
         assert len(audio_bytes) >= 512
         return "Can you walk me through a challenging system bottleneck you solved?"
 
-    monkeypatch.setattr(groq_client, "transcribe_audio", fake_transcribe_audio)
+    monkeypatch.setattr(gemini_client, "transcribe_audio", fake_transcribe_audio)
 
     resp = client.post(
         "/api/copilot/transcribe",
@@ -83,3 +86,27 @@ def test_copilot_transcribe_audio(client: TestClient, monkeypatch):
     )
     assert resp.status_code == 200
     assert "challenging system bottleneck" in resp.json()["text"]
+
+
+def test_copilot_models_and_health_use_gemini_4_hydrogen(client: TestClient, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key-123")
+    from backend.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        health = client.get("/health")
+        assert health.status_code == 200
+        assert health.json()["model"] == "gemini-4-hydrogen"
+        assert health.json()["gemini_configured"] is True
+
+        headers = register_and_headers(client, "models_tester")
+        models = client.get("/api/copilot/models", headers=headers)
+        assert models.status_code == 200
+        data = models.json()
+        assert data["stt_model"] == "gemini-4-hydrogen"
+        assert data["modes"]["Ultrafast"] == "gemini-4-hydrogen"
+        assert data["thinking_levels"]["Ultrafast"] == "LOW"
+        assert data["thinking_levels"]["Reasoning"] == "HIGH"
+        assert data["thinking_levels"]["Research"] == "MEDIUM"
+    finally:
+        get_settings.cache_clear()

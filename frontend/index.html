@@ -101,6 +101,66 @@
     </div>
   </div>
 
+  <!-- BEFORE YOU SHARE MODAL (Screen/System Audio Guide) -->
+  <div id="beforeShareOverlay" class="modal-backdrop hidden">
+    <div class="white-modal-card share-modal-card" role="dialog" aria-labelledby="beforeShareTitle">
+      <button type="button" id="closeShareModalBtn" class="modal-close-btn" title="Close" aria-label="Close">
+        <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="3" fill="none" stroke-linecap="round">
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+        </svg>
+      </button>
+
+      <h1 id="beforeShareTitle" class="serif-heading">Before you share</h1>
+      <p class="share-intro">To capture the interviewer's voice, in the popup that opens next:</p>
+
+      <ol class="share-steps">
+        <li>Choose <strong>Entire Screen</strong> — <em>not</em> a browser tab.</li>
+        <li>Tick <strong>"Also share system audio"</strong> (checkbox at the bottom-left).</li>
+        <li>Click <strong>Share</strong>.</li>
+      </ol>
+
+      <div class="share-warning-box">
+        <span>&#9888;&#65039; If you forget the audio checkbox, the interviewer's voice can't be heard. You only need to do this once for the whole interview.</span>
+      </div>
+
+      <div class="share-modal-actions">
+        <button type="button" id="shareNowBtn" class="sky-submit-btn share-now-btn">Share Now</button>
+        <button type="button" id="cancelShareBtn" class="modal-cancel-btn">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- STOP INTERVIEW CONFIRMATION MODAL -->
+  <div id="stopConfirmOverlay" class="modal-backdrop hidden">
+    <div class="white-modal-card confirm-modal-card" role="dialog" aria-labelledby="stopConfirmTitle">
+      <button type="button" id="closeStopModalBtn" class="modal-close-btn" title="Close" aria-label="Close">
+        <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="3" fill="none" stroke-linecap="round">
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+        </svg>
+      </button>
+      <h2 id="stopConfirmTitle" class="confirm-danger-title">Are you stopping the interview?</h2>
+      <p class="confirm-subtitle">This will end the current interview session and export your transcript &amp; answers.<br />You can resume if you close this popup.</p>
+      <button type="button" id="confirmStopBtn" class="danger-confirm-btn">Confirm</button>
+    </div>
+  </div>
+
+  <!-- LOGOUT CONFIRMATION MODAL -->
+  <div id="logoutConfirmOverlay" class="modal-backdrop hidden">
+    <div class="white-modal-card confirm-modal-card" role="dialog" aria-labelledby="logoutConfirmTitle">
+      <button type="button" id="closeLogoutModalBtn" class="modal-close-btn" title="Close" aria-label="Close">
+        <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="3" fill="none" stroke-linecap="round">
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+        </svg>
+      </button>
+      <h2 id="logoutConfirmTitle" class="confirm-danger-title">Are you sure you want to logout?</h2>
+      <p class="confirm-subtitle">You will be logged out of your current session.<br />Please login again to continue.</p>
+      <button type="button" id="confirmLogoutBtn" class="danger-confirm-btn">Confirm Logout</button>
+    </div>
+  </div>
+
   <!-- MAIN WORKSPACE (Matches Images 2, 4, 5) -->
   <div id="workspaceShell" class="workspace-shell">
     <!-- Left Control Column -->
@@ -145,13 +205,24 @@
         <button type="button" id="logoutBtn" class="pill-btn logout-btn">Logout</button>
       </div>
 
-      <!-- Live Transcript Textarea -->
+      <!-- Extracted Resume Preview (Show / Hide toggle) -->
+      <div id="extractedResumeWrap" class="extracted-resume-wrap hidden">
+        <div class="extracted-resume-header">
+          <span id="extractedResumeTitle">Uploaded Context</span>
+          <button type="button" id="hideResumeBtn" class="resume-toggle-mini">Hide</button>
+        </div>
+        <pre id="extractedResumeText" class="extracted-resume-pre"></pre>
+      </div>
+
+      <!-- Live Transcript Panel (styled Q1:/Q2: labels + optional Edit mode) -->
       <div class="transcript-wrap">
+        <button type="button" id="toggleEditTranscriptBtn" class="transcript-edit-btn" title="Edit or paste transcript manually">Edit</button>
+        <div id="transcriptDisplay" class="transcript-display" aria-label="Live Interview Transcript"></div>
         <textarea
           id="transcriptBox"
-          class="transcript-box"
+          class="transcript-box hidden"
           spellcheck="true"
-          aria-label="Live Interview Transcript"
+          aria-label="Edit Live Interview Transcript"
         ></textarea>
         <div id="transcribingIndicator" class="transcribing-indicator hidden">
           <span class="pulse-dot"></span> Transcribing...
@@ -207,6 +278,15 @@
             History
           </button>
         </div>
+      </div>
+
+      <!-- Answer Pagination Header -->
+      <div id="answerPaginationBar" class="answer-pagination-bar hidden">
+        <div class="pagination-pill" role="group" aria-label="Answer pagination">
+          <button type="button" id="prevAnswerBtn" class="page-arrow-btn" title="Previous answer" aria-label="Previous answer">&#9664;</button>
+          <button type="button" id="nextAnswerBtn" class="page-arrow-btn" title="Next answer" aria-label="Next answer">&#9654;</button>
+        </div>
+        <span id="answerCounter" class="answer-counter">Answer 1 of 1</span>
       </div>
 
       <!-- Answer Cards Feed -->

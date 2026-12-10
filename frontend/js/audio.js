@@ -1,5 +1,7 @@
 /**
- * Web Audio capture manager for Microphone and System/Tab audio (getDisplayMedia).
+ * Web Audio capture manager for System/Screen audio (getDisplayMedia).
+ * Supports pause/resume without re-opening the browser share picker by
+ * keeping the underlying MediaStream alive and disabling the video track.
  * Buffers speech segments using an RMS silence gate, downsamples to 16kHz mono PCM WAV,
  * and invokes onChunk(wavBlob) for Whisper transcription.
  */
@@ -50,9 +52,9 @@ function encodeWav16kMono(samples) {
   view.setUint32(4, 36 + dataBytes, true);
   writeString(8, "WAVE");
   writeString(12, "fmt ");
-  view.setUint32(16, 16, true); // PCM header size
-  view.setUint16(20, 1, true); // PCM format
-  view.setUint16(22, 1, true); // mono
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
   view.setUint32(24, TARGET_SAMPLE_RATE, true);
   view.setUint32(28, TARGET_SAMPLE_RATE * 2, true);
   view.setUint16(32, 2, true);
@@ -79,8 +81,6 @@ export class AudioCaptureManager {
     this.audioCtx = null;
     this.processor = null;
     this.silentGain = null;
-    this.micStream = null;
-    this.micSource = null;
     this.screenStream = null;
     this.screenSource = null;
 
@@ -96,7 +96,8 @@ export class AudioCaptureManager {
     return Boolean(this.screenStream);
   }
 
-  _ensureGraph() {
+  _connectGraph() {
+    if (!this.screenStream) return;
     if (!this.audioCtx) {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       this.audioCtx = new Ctx();
@@ -107,14 +108,50 @@ export class AudioCaptureManager {
       this.processor.onaudioprocess = (event) => this._handleAudioFrame(event);
       this.processor.connect(this.silentGain);
       this.silentGain.connect(this.audioCtx.destination);
+
+      const audioTracks = this.screenStream.getAudioTracks();
+      const audioOnlyStream = new MediaStream(audioTracks);
+      this.screenSource = this.audioCtx.createMediaStreamSource(audioOnlyStream);
+      this.screenSource.connect(this.processor);
     }
     if (this.audioCtx.state === "suspended") {
       this.audioCtx.resume();
     }
   }
 
+  _disconnectGraph() {
+    if (this.screenSource) {
+      try {
+        this.screenSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.screenSource = null;
+    }
+    if (this.processor) {
+      try {
+        this.processor.disconnect();
+      } catch {
+        // ignore
+      }
+      this.processor = null;
+    }
+    if (this.silentGain) {
+      try {
+        this.silentGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.silentGain = null;
+    }
+    if (this.audioCtx) {
+      this.audioCtx.close().catch(() => {});
+      this.audioCtx = null;
+    }
+  }
+
   _handleAudioFrame(event) {
-    if (!this.isRecording) return;
+    if (!this.isRecording || !this.screenStream) return;
 
     const input = event.inputBuffer.getChannelData(0);
     let sumSquares = 0;
@@ -186,153 +223,121 @@ export class AudioCaptureManager {
     this.chunkStartedAt = 0;
   }
 
-  async startRecording() {
-    this._ensureGraph();
-
-    if (!this.micStream && !this.screenStream) {
-      try {
-        this.micStream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-        });
-        this.micSource = this.audioCtx.createMediaStreamSource(this.micStream);
-        this.micSource.connect(this.processor);
-      } catch (err) {
-        if (this.onError) {
-          this.onError("Microphone permission unavailable. You can still share meeting tab audio or type directly.");
-        }
-      }
-    }
-
+  resumeTranscribing() {
+    if (!this.screenStream) return false;
+    this._connectGraph();
     this._resetBuffer();
     this.isRecording = true;
     this._notify();
+    return true;
   }
 
-  stopRecording() {
+  pauseTranscribing() {
     if (this.isRecording) {
       this._flushChunk();
     }
     this.isRecording = false;
-    this._teardownMic();
+    // Disconnect audio graph while keeping screenStream alive so resume needs no picker
+    this._disconnectGraph();
+    this._resetBuffer();
     this._notify();
   }
 
-  async toggleScreenAudio() {
+  async startScreenShare() {
     if (this.screenStream) {
-      this._teardownScreen();
-      this._notify();
-      return false;
+      return this.resumeTranscribing();
     }
 
     if (!navigator.mediaDevices?.getDisplayMedia) {
-      if (this.onError) this.onError("Screen/Tab audio capture is not supported in this browser.");
+      if (this.onError) this.onError("Screen/System audio capture is not supported in this browser.");
       return false;
     }
 
+    let stream = null;
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
-        audio: true,
-      });
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: { displaySurface: "monitor" },
+          audio: true,
+          systemAudio: "include",
+          selfBrowserSurface: "exclude",
+        });
+      } catch (constraintErr) {
+        if (constraintErr?.name === "NotAllowedError") {
+          throw constraintErr;
+        }
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: true,
+        });
+      }
 
       const audioTracks = stream.getAudioTracks();
       if (!audioTracks.length) {
+        let surface = "monitor";
+        try {
+          const vt = stream.getVideoTracks()[0];
+          surface = (vt && vt.getSettings && vt.getSettings().displaySurface) || "monitor";
+        } catch {
+          // default monitor hint
+        }
         stream.getTracks().forEach((t) => t.stop());
+        const checkbox = surface === "browser" ? '"Share tab audio"' : '"Also share system audio"';
         if (this.onError) {
-          this.onError("No audio track shared. Select a browser tab and check 'Share tab audio'.");
+          this.onError(`No audio shared — please re-share and tick ${checkbox} (bottom-left) before pressing Share.`);
         }
         return false;
       }
 
-      this._ensureGraph();
-      this.screenStream = stream;
-      const audioOnlyStream = new MediaStream(audioTracks);
-      this.screenSource = this.audioCtx.createMediaStreamSource(audioOnlyStream);
-      this.screenSource.connect(this.processor);
+      // Keep video track alive (for persistent OS share) but disabled so frames aren't processed
+      try {
+        stream.getVideoTracks().forEach((t) => {
+          t.enabled = false;
+        });
+      } catch {
+        // ignore
+      }
 
-      audioTracks[0].onended = () => {
-        this._teardownScreen();
-        this._notify();
+      this.screenStream = stream;
+      const handleEnded = () => {
+        this.stopScreenShare();
       };
-      stream.getVideoTracks().forEach((vt) => {
-        vt.onended = () => {
-          this._teardownScreen();
-          this._notify();
-        };
+      stream.getTracks().forEach((track) => {
+        track.addEventListener("ended", handleEnded);
       });
 
-      if (!this.isRecording) {
-        this._resetBuffer();
-        this.isRecording = true;
-      }
+      this._connectGraph();
+      this._resetBuffer();
+      this.isRecording = true;
       this._notify();
       return true;
     } catch (err) {
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop());
+      }
       if (err?.name !== "NotAllowedError" && this.onError) {
-        this.onError("Unable to capture tab/system audio.");
+        this.onError("Unable to capture screen/system audio.");
       }
       return false;
     }
   }
 
-  stopAll() {
-    this.stopRecording();
-    this._teardownScreen();
-    if (this.processor) {
-      try {
-        this.processor.disconnect();
-      } catch {
-        // ignore
-      }
-      this.processor = null;
+  stopScreenShare() {
+    if (this.isRecording) {
+      this._flushChunk();
     }
-    if (this.silentGain) {
-      try {
-        this.silentGain.disconnect();
-      } catch {
-        // ignore
-      }
-      this.silentGain = null;
-    }
-    if (this.audioCtx) {
-      this.audioCtx.close().catch(() => {});
-      this.audioCtx = null;
-    }
-    this._notify();
-  }
-
-  _teardownMic() {
-    if (this.micSource) {
-      try {
-        this.micSource.disconnect();
-      } catch {
-        // ignore
-      }
-      this.micSource = null;
-    }
-    if (this.micStream) {
-      this.micStream.getTracks().forEach((t) => t.stop());
-      this.micStream = null;
-    }
-  }
-
-  _teardownScreen() {
-    if (this.screenSource) {
-      try {
-        this.screenSource.disconnect();
-      } catch {
-        // ignore
-      }
-      this.screenSource = null;
-    }
+    this.isRecording = false;
+    this._disconnectGraph();
     if (this.screenStream) {
       this.screenStream.getTracks().forEach((t) => t.stop());
       this.screenStream = null;
     }
+    this._resetBuffer();
+    this._notify();
+  }
+
+  stopAll() {
+    this.stopScreenShare();
   }
 
   _notify() {

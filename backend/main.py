@@ -43,7 +43,12 @@ def create_app() -> FastAPI:
 
     @app.get("/health")
     def health() -> dict:
-        return {"status": "ok", "app": settings.app_name, "groq_configured": settings.has_groq_key}
+        return {
+            "status": "ok",
+            "app": settings.app_name,
+            "model": settings.gemini_model,
+            "gemini_configured": settings.has_gemini_key,
+        }
 
     if FRONTEND_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
