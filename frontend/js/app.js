@@ -68,6 +68,8 @@ const els = {
   startPlayIcon: document.getElementById("startPlayIcon"),
   startBtnLabel: document.getElementById("startBtnLabel"),
   uploadTriggerBtn: document.getElementById("uploadTriggerBtn"),
+  uploadArrowIcon: document.getElementById("uploadArrowIcon"),
+  uploadToggleLabel: document.getElementById("uploadToggleLabel"),
   uploadCountBadge: document.getElementById("uploadCountBadge"),
   fileInput: document.getElementById("fileInput"),
   modeSelect: document.getElementById("modeSelect"),
@@ -364,10 +366,18 @@ function syncToolbarUI() {
   }
 
   const canUseTools = Boolean(state.user && state.interviewActive && state.timerRunning);
+  const hasDocs = Boolean(state.activeInterview?.documents?.length);
   els.uploadTriggerBtn.disabled = !canUseTools;
-  els.uploadTriggerBtn.title = canUseTools
-    ? "Upload Resume / Job Description (PDF, DOCX, TXT, MD)"
-    : "Click Start and fill interview details first to enable upload";
+  els.uploadArrowIcon.classList.toggle("hidden", hasDocs);
+  els.uploadToggleLabel.classList.toggle("hidden", !hasDocs);
+  if (hasDocs) {
+    els.uploadToggleLabel.textContent = state.resumeMinimized ? "Show" : "Hide";
+    els.uploadTriggerBtn.title = state.resumeMinimized ? "Show Resume" : "Hide Resume";
+  } else {
+    els.uploadTriggerBtn.title = canUseTools
+      ? "Upload Resume"
+      : "Click Start and fill interview details first to enable upload";
+  }
 
   els.screenAudioBtn.classList.toggle("locked", !canUseTools && !audioManager.hasScreenAudio);
   els.screenAudioBtn.classList.toggle("active-source", audioManager.hasScreenAudio && state.isRecording);
@@ -693,13 +703,14 @@ function syncResumePreview() {
   }
   const latest = docs[0];
   els.extractedResumeTitle.textContent = `${latest.filename} (${latest.char_count.toLocaleString()} chars)`;
-  els.extractedResumeText.textContent = latest.preview || "";
+  els.extractedResumeText.textContent = latest.content_text || latest.preview || "";
   els.extractedResumeWrap.classList.remove("hidden");
 }
 
 els.hideResumeBtn.addEventListener("click", () => {
   state.resumeMinimized = true;
   syncResumePreview();
+  syncToolbarUI();
 });
 
 function renderContextPills() {
@@ -728,8 +739,9 @@ function renderContextPills() {
     labelBtn.addEventListener("click", () => {
       state.resumeMinimized = !state.resumeMinimized;
       els.extractedResumeTitle.textContent = `${doc.filename} (${doc.char_count.toLocaleString()} chars)`;
-      els.extractedResumeText.textContent = doc.preview || "";
+      els.extractedResumeText.textContent = doc.content_text || doc.preview || "";
       els.extractedResumeWrap.classList.toggle("hidden", state.resumeMinimized);
+      syncToolbarUI();
     });
     chip.appendChild(labelBtn);
 
@@ -744,6 +756,7 @@ function renderContextPills() {
         s.documents = s.documents.filter((d) => d.id !== doc.id);
         renderContextPills();
         syncResumePreview();
+        syncToolbarUI();
         showToast(`Removed ${doc.filename}`);
       } catch (err) {
         showToast(err.message, true);
@@ -841,6 +854,12 @@ els.uploadTriggerBtn.addEventListener("click", () => {
     showToast("Click Start and fill interview details first.", true);
     return;
   }
+  if (state.activeInterview?.documents?.length) {
+    state.resumeMinimized = !state.resumeMinimized;
+    syncResumePreview();
+    syncToolbarUI();
+    return;
+  }
   els.fileInput.click();
 });
 
@@ -861,6 +880,7 @@ els.fileInput.addEventListener("change", async (e) => {
     state.resumeMinimized = false;
     renderContextPills();
     syncResumePreview();
+    syncToolbarUI();
     showToast(`Loaded ${doc.filename} (${doc.char_count.toLocaleString()} chars)`);
   } catch (err) {
     showToast(err.message || "File upload failed", true);
@@ -953,7 +973,7 @@ function buildAnswerCard({
         <h3 class="answer-section-label">Question:</h3>
         <div class="answer-meta-row">
           <span class="mode-badge ${modeClass}">${escapeText(mode)}</span>
-          <span class="meta-pill model-pill">${escapeText(modelUsed || "gemini-4-hydrogen")}</span>
+          <span class="meta-pill model-pill">${escapeText(modelUsed || "Groq")}</span>
           <button type="button" class="copy-btn answer-copy-btn">Copy</button>
         </div>
       </div>
@@ -1119,7 +1139,7 @@ async function generateAnswer(source) {
     question: initialLabel,
     question_number: payloadQuestionNumber || state.answers.length + 1,
     mode,
-    model_used: "gemini-4-hydrogen",
+    model_used: "Groq",
     reasoning_text: "",
     answer_text: "",
     keywords: [],

@@ -338,9 +338,16 @@ body {
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
-.upload-dashed-btn:hover {
+.upload-dashed-btn:hover:not(:disabled) {
   border-color: var(--sky-blue);
   background: rgba(56, 182, 255, 0.08);
+}
+
+.upload-toggle-label {
+  color: var(--sky-blue);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
 }
 
 .upload-dot {
@@ -428,13 +435,13 @@ body {
 
 /* Transcript Box & Styled Q1/Q2 Display */
 .extracted-resume-wrap {
-  margin-bottom: 10px;
-  border: 1px solid rgba(56, 182, 255, 0.4);
-  border-radius: 8px;
+  margin-bottom: 12px;
+  border: 1px solid #cccccc;
+  border-radius: 4px;
   background: #ffffff;
-  color: #1c2230;
-  padding: 10px 12px;
-  max-height: 150px;
+  color: #141414;
+  padding: 12px 14px;
+  max-height: 460px;
   overflow-y: auto;
 }
 
@@ -860,18 +867,20 @@ body {
 
 .answer-section-label {
   margin: 0 0 8px;
-  font-family: Georgia, "Times New Roman", Times, serif;
-  font-size: 17px;
+  font-family: sans-serif;
+  font-size: 1.15em;
   font-weight: 700;
-  color: var(--sky-blue);
+  letter-spacing: 0.5px;
+  color: #38b6ff;
 }
 
 .answer-question-list {
   margin: 0 0 16px 20px;
   padding: 0;
-  color: #eef3ff;
-  font-size: 14.5px;
-  line-height: 1.55;
+  font-family: sans-serif;
+  color: #F1F1F1;
+  font-size: 16px;
+  line-height: 1.5;
 }
 
 .answer-footer-time {
@@ -900,6 +909,10 @@ body {
 
 .answer-card {
   background: #1E1E3F;
+  color: #F1F1F1;
+  font-family: sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
   border: 2px solid #38b6ff;
   border-radius: 8px;
   padding: 16px 20px;
@@ -1007,9 +1020,10 @@ body {
 
 /* Markdown Typography inside Answer Body */
 .answer-markdown {
-  font-size: 14.5px;
-  line-height: 1.65;
-  color: #e9efff;
+  font-family: sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+  color: #F1F1F1;
 }
 
 .answer-markdown h1,
@@ -1048,6 +1062,9 @@ body {
 
 .answer-markdown li {
   margin-bottom: 5px;
+  font-size: 16px;
+  color: #F1F1F1;
+  line-height: 1.5;
 }
 
 .answer-markdown strong {

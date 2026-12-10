@@ -46,6 +46,7 @@ def _doc_to_schema(doc: ContextDocument) -> DocumentResponse:
         file_type=doc.file_type,
         char_count=doc.char_count,
         preview=preview,
+        content_text=doc.content_text,
         created_at=doc.created_at,
     )
 

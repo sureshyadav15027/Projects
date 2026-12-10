@@ -33,7 +33,7 @@ def auth_config() -> dict:
     settings = get_settings()
     return {
         "allow_demo_login": settings.allow_demo_login,
-        "gemini_configured": settings.has_gemini_key,
+        "groq_configured": settings.has_groq_key,
     }
 
 

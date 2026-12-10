@@ -27,21 +27,22 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = 1440
     allow_demo_login: bool = True
 
-    # Google Gemini API (Gemini 4 Hydrogen)
-    gemini_api_key: str = ""
-    gemini_model: str = "gemini-4-hydrogen"
-    gemini_ultrafast_thinking_level: str = "LOW"
-    gemini_reasoning_thinking_level: str = "HIGH"
-    gemini_research_thinking_level: str = "MEDIUM"
+    # Groq API
+    groq_api_key: str = ""
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_ultrafast_model: str = "auto"
+    groq_reasoning_model: str = "auto"
+    groq_research_model: str = "auto"
+    groq_whisper_model: str = "whisper-large-v3-turbo"
 
     # Storage
     database_url: str = f"sqlite:///{(BASE_DIR / 'data' / 'interview_copilot.db').as_posix()}"
     max_upload_mb: int = 10
 
     @property
-    def has_gemini_key(self) -> bool:
-        key = (self.gemini_api_key or "").strip()
-        return bool(key) and "your_gemini_api_key" not in key.lower()
+    def has_groq_key(self) -> bool:
+        key = (self.groq_api_key or "").strip()
+        return bool(key) and "your_groq_api_key" not in key.lower()
 
     @property
     def max_upload_bytes(self) -> int:

@@ -75,13 +75,14 @@ class InterviewUpdateRequest(BaseModel):
 
 
 class DocumentResponse(BaseModel):
-    """Metadata for an uploaded context document."""
+    """Metadata and extracted text for an uploaded context document."""
 
     id: str
     filename: str
     file_type: str
     char_count: int
     preview: str
+    content_text: str = ""
     created_at: datetime
 
 
@@ -134,7 +135,7 @@ class InterviewDetailResponse(BaseModel):
 
 
 class GenerateAnswerRequest(BaseModel):
-    """Request to generate an AI answer via Gemini 4 Hydrogen."""
+    """Request to generate an AI answer via Groq."""
 
     interview_id: str
     mode: ModeLiteral = "Ultrafast"

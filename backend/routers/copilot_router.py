@@ -1,4 +1,4 @@
-"""Google Gemini (gemini-4-hydrogen) streaming answer generation and audio transcription endpoints."""
+"""Groq AI streaming answer generation and Whisper audio transcription endpoints."""
 
 import json
 import time
@@ -14,7 +14,7 @@ from backend.config import get_settings
 from backend.database import SessionLocal, get_db
 from backend.models import AnswerRecord, InterviewSession, User
 from backend.schemas import AnswerResponse, GenerateAnswerRequest
-from backend.services.gemini_client import GeminiServiceError, gemini_client
+from backend.services.groq_client import GroqServiceError, groq_client
 from backend.services.hybrid_retriever import extract_answer_keywords, hybrid_retrieve
 from backend.services.prompt_builder import (
     build_messages,
@@ -31,21 +31,18 @@ def _sse(event: str, payload: dict) -> str:
 
 @router.get("/models")
 async def get_models(current_user: User = Depends(get_current_user)) -> dict:
-    """Return configured Gemini 4 Hydrogen model and thinking levels per mode."""
+    """Return resolved Groq model candidates for each copilot mode."""
     settings = get_settings()
-    model_id = gemini_client.resolve_model()
+    ultrafast = await groq_client.resolve_models_for_mode("Ultrafast")
+    reasoning = await groq_client.resolve_models_for_mode("Reasoning")
+    research = await groq_client.resolve_models_for_mode("Research")
     return {
-        "gemini_configured": settings.has_gemini_key,
-        "stt_model": model_id,
+        "groq_configured": settings.has_groq_key,
+        "whisper_model": settings.groq_whisper_model,
         "modes": {
-            "Ultrafast": model_id,
-            "Reasoning": model_id,
-            "Research": model_id,
-        },
-        "thinking_levels": {
-            "Ultrafast": gemini_client.thinking_level_for_mode("Ultrafast"),
-            "Reasoning": gemini_client.thinking_level_for_mode("Reasoning"),
-            "Research": gemini_client.thinking_level_for_mode("Research"),
+            "Ultrafast": ultrafast[0] if ultrafast else "",
+            "Reasoning": reasoning[0] if reasoning else "",
+            "Research": research[0] if research else "",
         },
     }
 
@@ -57,7 +54,7 @@ async def transcribe_audio(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Transcribe an audio segment using Gemini 4 Hydrogen."""
+    """Transcribe an audio segment using Groq Whisper."""
     audio_bytes = await file.read()
     if len(audio_bytes) < 512:
         return {"text": ""}
@@ -78,12 +75,12 @@ async def transcribe_audio(
                 hint_parts.append(session_obj.transcript[-140:])
 
     try:
-        text = await gemini_client.transcribe_audio(
+        text = await groq_client.transcribe_audio(
             audio_bytes=audio_bytes,
             filename=file.filename or "chunk.wav",
             prompt_hint=" ".join(hint_parts),
         )
-    except GeminiServiceError as exc:
+    except GroqServiceError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     return {"text": text}
@@ -161,7 +158,7 @@ async def stream_answer(
         answer_parts: list[str] = []
 
         try:
-            async for ev in gemini_client.stream_answer(mode=mode, messages=messages):
+            async for ev in groq_client.stream_answer(mode=mode, messages=messages):
                 if ev.event_type == "meta":
                     model_used = ev.data.get("model", "")
                     yield _sse(
@@ -207,7 +204,7 @@ async def stream_answer(
                     question=question_label,
                     question_number=question_number,
                     mode=mode,
-                    model_used=model_used or "gemini-4-hydrogen",
+                    model_used=model_used or "groq",
                     source=source,
                     reasoning_text=full_reasoning,
                     answer_text=full_answer,
@@ -235,7 +232,7 @@ async def stream_answer(
 
             yield _sse("done", {"latency_ms": latency_ms})
 
-        except GeminiServiceError as exc:
+        except GroqServiceError as exc:
             yield _sse("error", {"detail": str(exc)})
         except Exception as exc:
             yield _sse("error", {"detail": f"Unexpected generation error: {exc}"})
