@@ -4,6 +4,7 @@ from backend.services.hybrid_retriever import (
     DEFAULT_CHUNK_OVERLAP,
     DEFAULT_CHUNK_SIZE,
     _chunk_text,
+    evaluate_groundedness,
     extract_answer_keywords,
     hybrid_retrieve,
 )
@@ -90,3 +91,20 @@ def test_hybrid_retrieve_semantic_synonym_match_without_exact_overlap():
     )
     assert result.chunks
     assert result.chunks[0].source == "Document: resume.txt"
+
+
+def test_evaluate_groundedness_scores_context_overlap():
+    docs = [("resume.txt", "Built FastAPI microservices with Redis caching and PostgreSQL.")]
+    retrieval = hybrid_retrieve(
+        query="Tell me about your FastAPI and Redis experience.",
+        documents=docs,
+        recent_qa=[],
+        transcript="",
+    )
+    grounded = evaluate_groundedness(
+        answer_text="I built FastAPI microservices using Redis caching and PostgreSQL.",
+        retrieved_chunks=retrieval.chunks,
+    )
+    assert grounded["grounded_score"] > 0.4
+    assert "fastapi" in grounded["matched_context_terms"]
+    assert "redis" in grounded["matched_context_terms"]

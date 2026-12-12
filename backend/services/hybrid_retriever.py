@@ -509,3 +509,27 @@ def hybrid_retrieve(
     top_chunks = scored[:top_k]
     keywords = extract_query_keywords(effective_query, top_chunks)
     return HybridRetrievalOutput(chunks=top_chunks, keywords=keywords)
+
+
+def evaluate_groundedness(
+    *,
+    answer_text: str,
+    retrieved_chunks: list[RetrievedResult],
+) -> dict[str, object]:
+    """Compute a lightweight groundedness score (0.0-1.0) measuring resume/context overlap in the answer."""
+    ans_tokens = set(tokenize(answer_text, remove_stopwords=True))
+    if not ans_tokens or not retrieved_chunks:
+        return {"grounded_score": 0.0, "matched_context_terms": [], "word_count": len((answer_text or "").split())}
+
+    ctx_tokens: set[str] = set()
+    for chunk in retrieved_chunks:
+        ctx_tokens.update(tokenize(chunk.text, remove_stopwords=True))
+
+    matched = sorted(ans_tokens.intersection(ctx_tokens))
+    # Ratio of answer content tokens that are grounded in retrieved context
+    score = round(min(1.0, len(matched) / max(1, min(len(ans_tokens), 12))), 3)
+    return {
+        "grounded_score": score,
+        "matched_context_terms": matched[:15],
+        "word_count": len((answer_text or "").split()),
+    }
