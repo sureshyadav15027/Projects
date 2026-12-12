@@ -193,6 +193,8 @@ class GroqClient:
                 succeeded = False
                 for body in attempt_payloads:
                     try:
+                        stream_start = time.perf_counter()
+                        ttft_ms: float | None = None
                         async with client.stream(
                             "POST",
                             url,
@@ -232,6 +234,8 @@ class GroqClient:
 
                                 reasoning_piece = delta.get("reasoning") or delta.get("reasoning_content")
                                 if reasoning_piece:
+                                    if ttft_ms is None:
+                                        ttft_ms = round((time.perf_counter() - stream_start) * 1000, 1)
                                     yield StreamEvent("reasoning", {"text": reasoning_piece})
 
                                 content_piece = delta.get("content")
@@ -241,15 +245,32 @@ class GroqClient:
                                         pending_buf, in_think_tag
                                     )
                                     if emit_reasoning:
+                                        if ttft_ms is None:
+                                            ttft_ms = round((time.perf_counter() - stream_start) * 1000, 1)
                                         yield StreamEvent("reasoning", {"text": emit_reasoning})
                                     if emit_answer:
+                                        if ttft_ms is None:
+                                            ttft_ms = round((time.perf_counter() - stream_start) * 1000, 1)
                                         yield StreamEvent("delta", {"text": emit_answer})
 
                             if pending_buf:
+                                if ttft_ms is None:
+                                    ttft_ms = round((time.perf_counter() - stream_start) * 1000, 1)
                                 if in_think_tag:
                                     yield StreamEvent("reasoning", {"text": pending_buf})
                                 else:
                                     yield StreamEvent("delta", {"text": pending_buf})
+
+                            latency_ms = round((time.perf_counter() - stream_start) * 1000, 1)
+                            yield StreamEvent(
+                                "metrics",
+                                {
+                                    "model": model_id,
+                                    "mode": mode,
+                                    "ttft_ms": ttft_ms if ttft_ms is not None else latency_ms,
+                                    "latency_ms": latency_ms,
+                                },
+                            )
 
                             succeeded = True
                             break
