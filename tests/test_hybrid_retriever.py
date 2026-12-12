@@ -74,3 +74,19 @@ def test_text_chunking_uses_1000_char_size_and_200_overlap():
     assert len(chunks[0].text) == 1000
     assert len(chunks[1].text) == 1000
     assert chunks[0].text[-200:] == chunks[1].text[:200]
+
+
+def test_hybrid_retrieve_semantic_synonym_match_without_exact_overlap():
+    docs = [
+        ("resume.txt", "Designed distributed services using Redis and Kubernetes."),
+        ("other.txt", "Managed quarterly financial spreadsheets and vendor invoices."),
+    ]
+    result = hybrid_retrieve(
+        query="How have you used in-memory caching and container orchestration?",
+        documents=docs,
+        recent_qa=[],
+        transcript="",
+        top_k=2,
+    )
+    assert result.chunks
+    assert result.chunks[0].source == "Document: resume.txt"

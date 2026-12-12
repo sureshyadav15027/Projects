@@ -165,6 +165,7 @@ class GroqClient:
                     "model": model_id,
                     "messages": messages,
                     "temperature": temperature,
+                    "top_p": 0.9,
                     "max_tokens": max_tokens,
                     "stream": True,
                 }

@@ -252,6 +252,92 @@ def _tfidf_cosine_scores(query_text: str, docs_texts: list[str]) -> list[float]:
     return scores
 
 
+_SEMANTIC_CONCEPTS: dict[str, tuple[str, ...]] = {
+    "caching": ("redis", "memcached", "cache", "cache-aside", "ttl", "in-memory"),
+    "database": ("sql", "postgres", "postgresql", "mysql", "sqlite", "nosql", "mongodb", "dynamodb", "orm", "sqlalchemy"),
+    "auth": ("authentication", "authorization", "jwt", "oauth", "sso", "rbac", "session", "token", "login"),
+    "scaling": ("scalability", "load", "balancer", "sharding", "partitioning", "horizontal", "microservices", "distributed"),
+    "containers": ("docker", "kubernetes", "k8s", "helm", "container", "pod", "orchestration"),
+    "cicd": ("ci/cd", "pipeline", "deployment", "github", "actions", "jenkins", "terraform", "devops"),
+    "api": ("rest", "restful", "graphql", "grpc", "endpoint", "http", "fastapi", "webhook"),
+    "async": ("asynchronous", "concurrency", "asyncio", "threading", "multiprocessing", "queue", "kafka", "rabbitmq", "celery"),
+    "ai_ml": ("llm", "rag", "embeddings", "vector", "semantic", "transformer", "attention", "nlp", "machine", "learning"),
+    "performance": ("latency", "throughput", "optimization", "profiling", "bottleneck", "p99", "p95"),
+    "testing": ("pytest", "unit", "integration", "e2e", "mock", "tdd", "coverage"),
+    "cloud": ("aws", "gcp", "azure", "s3", "ec2", "lambda", "serverless", "cloud"),
+}
+
+_TERM_TO_CONCEPTS: dict[str, set[str]] = {}
+for _concept, _terms in _SEMANTIC_CONCEPTS.items():
+    for _t in _terms:
+        _TERM_TO_CONCEPTS.setdefault(_t, set()).add(_concept)
+
+_EMBED_MODEL = None
+_EMBED_MODEL_CHECKED = False
+
+
+def _get_embedding_model():
+    """Lazily load sentence-transformers if installed; return None otherwise."""
+    global _EMBED_MODEL, _EMBED_MODEL_CHECKED
+    if _EMBED_MODEL_CHECKED:
+        return _EMBED_MODEL
+    _EMBED_MODEL_CHECKED = True
+    try:
+        from sentence_transformers import SentenceTransformer  # type: ignore
+
+        _EMBED_MODEL = SentenceTransformer("all-MiniLM-L6-v2")
+    except Exception:
+        _EMBED_MODEL = None
+    return _EMBED_MODEL
+
+
+def _concept_vector(text: str) -> Counter[str]:
+    """Map tokens in text to semantic concept buckets for zero-dependency semantic matching."""
+    vec: Counter[str] = Counter()
+    for tok in tokenize(text, remove_stopwords=True):
+        if tok in _TERM_TO_CONCEPTS:
+            for concept in _TERM_TO_CONCEPTS[tok]:
+                vec[concept] += 1.0
+        for concept, terms in _SEMANTIC_CONCEPTS.items():
+            if any(t in tok or tok in t for t in terms if len(t) >= 4):
+                vec[concept] += 0.5
+    return vec
+
+
+def _semantic_scores(query_text: str, docs_texts: list[str]) -> list[float]:
+    """Compute dense embedding cosine similarity if available, else concept-vector semantic similarity."""
+    if not docs_texts or not (query_text or "").strip():
+        return [0.0] * len(docs_texts)
+
+    model = _get_embedding_model()
+    if model is not None:
+        try:
+            q_emb = model.encode([query_text], normalize_embeddings=True)[0]
+            d_embs = model.encode(docs_texts, normalize_embeddings=True)
+            scores: list[float] = []
+            for d_emb in d_embs:
+                sim = float(sum(float(a) * float(b) for a, b in zip(q_emb, d_emb)))
+                scores.append(max(0.0, sim))
+            return scores
+        except Exception:
+            pass
+
+    q_vec = _concept_vector(query_text)
+    if not q_vec:
+        return [0.0] * len(docs_texts)
+    q_norm = math.sqrt(sum(v * v for v in q_vec.values()))
+    scores = []
+    for doc in docs_texts:
+        d_vec = _concept_vector(doc)
+        if not d_vec:
+            scores.append(0.0)
+            continue
+        d_norm = math.sqrt(sum(v * v for v in d_vec.values()))
+        dot = sum(q_vec[k] * d_vec[k] for k in q_vec if k in d_vec)
+        scores.append(dot / (q_norm * d_norm) if q_norm > 0 and d_norm > 0 else 0.0)
+    return scores
+
+
 def extract_query_keywords(
     query: str,
     retrieved_chunks: list[RetrievedResult],
@@ -378,12 +464,15 @@ def hybrid_retrieve(
 
     bm25 = _bm25_scores(query_tokens, docs_tokens)
     cosine = _tfidf_cosine_scores(effective_query, docs_texts)
+    semantic = _semantic_scores(effective_query, docs_texts)
 
     bm25_order = sorted(range(len(corpus)), key=lambda i: bm25[i], reverse=True)
     cos_order = sorted(range(len(corpus)), key=lambda i: cosine[i], reverse=True)
+    sem_order = sorted(range(len(corpus)), key=lambda i: semantic[i], reverse=True)
 
     bm25_rank = {idx: rank + 1 for rank, idx in enumerate(bm25_order)}
     cos_rank = {idx: rank + 1 for rank, idx in enumerate(cos_order)}
+    sem_rank = {idx: rank + 1 for rank, idx in enumerate(sem_order)}
 
     q_set = set(query_tokens)
     q_norm = re.sub(r"\s+", " ", effective_query.lower()).strip()
@@ -397,13 +486,13 @@ def hybrid_retrieve(
                 continue
 
         matched = sorted(set(docs_tokens[i]).intersection(q_set))
-        # Require either at least one shared content token or strong char/bigram similarity
-        if not matched and cosine[i] < 0.08:
+        # Require either shared content tokens, strong char/bigram similarity, or semantic similarity
+        if not matched and cosine[i] < 0.08 and semantic[i] < 0.15:
             continue
-        if bm25[i] <= 0.0 and cosine[i] < 0.08:
+        if bm25[i] <= 0.0 and cosine[i] < 0.08 and semantic[i] < 0.15:
             continue
 
-        rrf = (1.0 / (60 + bm25_rank[i])) + (1.0 / (60 + cos_rank[i]))
+        rrf = (1.0 / (60 + bm25_rank[i])) + (1.0 / (60 + cos_rank[i])) + (1.0 / (60 + sem_rank[i]))
         if chunk.kind == "document":
             rrf *= 1.25
         scored.append(
