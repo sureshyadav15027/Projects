@@ -150,13 +150,72 @@ class GroqClient:
         mode: str,
         messages: list[dict[str, str]],
     ) -> AsyncIterator[StreamEvent]:
-        """Stream answer tokens from Groq, automatically falling back if a model fails."""
+        """Stream answer tokens from OpenAI (for Ultrafast if configured) or Groq, falling back automatically."""
         settings = get_settings()
-        candidates = await self.resolve_models_for_mode(mode)
-        url = f"{settings.groq_base_url.rstrip('/')}/chat/completions"
-
         temperature = 0.2 if mode == "Ultrafast" else 0.25
         max_tokens = 600 if mode == "Ultrafast" else (1400 if mode == "Reasoning" else 1600)
+
+        if mode == "Ultrafast" and (settings.openai_api_key or "").strip():
+            openai_url = f"{settings.openai_base_url.rstrip('/')}/chat/completions"
+            openai_model = (settings.openai_ultrafast_model or "gpt-4o-mini").strip()
+            openai_payload = {
+                "model": openai_model,
+                "messages": messages,
+                "temperature": temperature,
+                "top_p": 0.9,
+                "max_tokens": max_tokens,
+                "stream": True,
+            }
+            try:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=15.0)) as client:
+                    stream_start = time.perf_counter()
+                    ttft_ms: float | None = None
+                    async with client.stream(
+                        "POST",
+                        openai_url,
+                        headers={
+                            "Authorization": f"Bearer {settings.openai_api_key.strip()}",
+                            "Content-Type": "application/json",
+                        },
+                        json=openai_payload,
+                    ) as resp:
+                        if resp.status_code == 200:
+                            yield StreamEvent("meta", {"model": openai_model, "mode": mode})
+                            async for raw_line in resp.aiter_lines():
+                                line = raw_line.strip()
+                                if not line or not line.startswith("data:"):
+                                    continue
+                                data_str = line[5:].strip()
+                                if data_str == "[DONE]":
+                                    break
+                                try:
+                                    chunk = json.loads(data_str)
+                                except json.JSONDecodeError:
+                                    continue
+                                choices = chunk.get("choices") or []
+                                if not choices:
+                                    continue
+                                content_piece = (choices[0].get("delta") or {}).get("content")
+                                if content_piece:
+                                    if ttft_ms is None:
+                                        ttft_ms = round((time.perf_counter() - stream_start) * 1000, 1)
+                                    yield StreamEvent("delta", {"text": content_piece})
+                            latency_ms = round((time.perf_counter() - stream_start) * 1000, 1)
+                            yield StreamEvent(
+                                "metrics",
+                                {
+                                    "model": openai_model,
+                                    "mode": mode,
+                                    "ttft_ms": ttft_ms if ttft_ms is not None else latency_ms,
+                                    "latency_ms": latency_ms,
+                                },
+                            )
+                            return
+            except httpx.HTTPError:
+                pass
+
+        candidates = await self.resolve_models_for_mode(mode)
+        url = f"{settings.groq_base_url.rstrip('/')}/chat/completions"
 
         last_error = "No compatible Groq model succeeded."
         async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=15.0)) as client:
@@ -173,6 +232,8 @@ class GroqClient:
                     payload["reasoning_effort"] = (
                         "low" if mode == "Ultrafast" else ("high" if mode == "Reasoning" else "medium")
                     )
+                if any(tag in model_id for tag in ("gpt-oss", "qwen", "deepseek-r1")):
+                    payload["reasoning_format"] = "parsed"
 
                 use_browser_tool = mode == "Research" and "gpt-oss" in model_id
                 if use_browser_tool:
@@ -185,9 +246,10 @@ class GroqClient:
                     if mode != "Ultrafast":
                         fallback_payload.pop("reasoning_effort", None)
                     attempt_payloads.append(fallback_payload)
-                    if "reasoning_effort" in fallback_payload:
+                    if "reasoning_effort" in fallback_payload or "reasoning_format" in fallback_payload:
                         bare_payload = dict(fallback_payload)
                         bare_payload.pop("reasoning_effort", None)
+                        bare_payload.pop("reasoning_format", None)
                         attempt_payloads.append(bare_payload)
 
                 succeeded = False

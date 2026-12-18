@@ -21,7 +21,6 @@ _MODE_INSTRUCTIONS = {
         "- Structure cleanly:\n"
         "  1. **Direct Spoken Answer** (2-3 crisp sentences)\n"
         "  2. **Technical / Architectural Breakdown** (trade-offs, internals, edge cases, or ```lang fenced code)\n"
-        "  3. **Likely Follow-Up & Quick Response**\n"
         "- Bold key technical terms (**keyword**) and keep total length focused (~180-260 words). Ground personal claims strictly in retrieved resume context if relevant."
     ),
     "Research": (
@@ -121,6 +120,10 @@ def build_messages(
         "Do NOT repeat prior answers, do NOT dump unrelated resume facts into technical questions, "
         "and do NOT include extra filler or tangential topics.\n"
         "Do NOT repeat 'Question:' or 'Answer:' labels in your response—the UI already renders them.\n"
+        "MULTI-QUESTION RULE: If the interviewer asks multiple distinct questions in the same turn, "
+        "present each question as a sequential markdown subheading (`### 1. <Question 1>`, `### 2. <Question 2>`, ...) "
+        "and provide the specific answer directly underneath each subheading. "
+        "If only one question is asked, answer directly without extra subheadings.\n"
         "Use conversational memory ONLY when the current question is a follow-up referencing an earlier turn.\n"
         "Never invent fake employers, metrics, or projects not present in retrieved documents.\n\n"
         f"{mode_block}\n\n"

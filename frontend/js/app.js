@@ -973,7 +973,7 @@ function buildAnswerCard({
         <h3 class="answer-section-label">Question:</h3>
         <div class="answer-meta-row">
           <span class="mode-badge ${modeClass}">${escapeText(mode)}</span>
-          <span class="meta-pill model-pill">${escapeText(modelUsed || "Groq")}</span>
+          <span class="meta-pill model-pill">${escapeText(modelUsed || "OpenAI Platform")}</span>
           <button type="button" class="copy-btn answer-copy-btn">Copy</button>
         </div>
       </div>
@@ -1139,7 +1139,7 @@ async function generateAnswer(source) {
     question: initialLabel,
     question_number: payloadQuestionNumber || state.answers.length + 1,
     mode,
-    model_used: "Groq",
+    model_used: "OpenAI Platform",
     reasoning_text: "",
     answer_text: "",
     keywords: [],
