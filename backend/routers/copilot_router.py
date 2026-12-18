@@ -15,7 +15,12 @@ from backend.database import SessionLocal, get_db
 from backend.models import AnswerRecord, InterviewSession, User
 from backend.schemas import AnswerResponse, GenerateAnswerRequest
 from backend.services.groq_client import GroqServiceError, groq_client
-from backend.services.prompt_builder import build_messages, derive_question_label
+from backend.services.hybrid_retriever import extract_answer_keywords, hybrid_retrieve
+from backend.services.prompt_builder import (
+    build_messages,
+    derive_question_label,
+    extract_latest_numbered_question,
+)
 
 router = APIRouter(prefix="/api/copilot", tags=["copilot"])
 
@@ -115,7 +120,23 @@ async def stream_answer(
         db.commit()
 
     documents = [(d.filename, d.content_text) for d in session_obj.documents]
+<<<<<<< HEAD
+=======
+    # Keep conversational memory in chronological order (Q1 -> Q2 -> ...)
+    recent_qa = [(a.question, a.answer_text) for a in reversed(session_obj.answers[:6])]
+
+    latest_num, _ = extract_latest_numbered_question(payload.transcript)
+    question_number = payload.question_number or latest_num or (len(session_obj.answers) + 1)
+>>>>>>> 8b45980e73cbdde060ee8723caa4ad09ead175d9
     question_label = derive_question_label(payload.question, payload.transcript)
+
+    retrieval = hybrid_retrieve(
+        query=question_label,
+        documents=documents,
+        recent_qa=recent_qa,
+        transcript=payload.transcript,
+        top_k=3,
+    )
 
     messages = build_messages(
         mode=payload.mode,
@@ -126,11 +147,18 @@ async def stream_answer(
         transcript=payload.transcript,
         question=payload.question,
         documents=documents,
+<<<<<<< HEAD
+=======
+        recent_qa=recent_qa,
+        retrieved_chunks=retrieval.chunks,
+        priority_keywords=retrieval.keywords,
+>>>>>>> 8b45980e73cbdde060ee8723caa4ad09ead175d9
     )
 
     session_id = session_obj.id
     mode = payload.mode
     source = payload.source
+    initial_keywords = retrieval.keywords
 
     async def event_generator() -> AsyncIterator[str]:
         started = time.perf_counter()
@@ -142,7 +170,16 @@ async def stream_answer(
             async for ev in groq_client.stream_answer(mode=mode, messages=messages):
                 if ev.event_type == "meta":
                     model_used = ev.data.get("model", "")
-                    yield _sse("meta", {"model": model_used, "mode": mode, "question": question_label})
+                    yield _sse(
+                        "meta",
+                        {
+                            "model": model_used,
+                            "mode": mode,
+                            "question": question_label,
+                            "question_number": question_number,
+                            "keywords": initial_keywords,
+                        },
+                    )
                 elif ev.event_type == "reasoning":
                     txt = ev.data.get("text", "")
                     reasoning_parts.append(txt)
@@ -164,15 +201,23 @@ async def stream_answer(
                 yield _sse("error", {"detail": "Model returned an empty response. Please try again."})
                 return
 
+            final_keywords = extract_answer_keywords(
+                query=question_label,
+                retrieved_keywords=initial_keywords,
+                answer_text=full_answer,
+            )
+
             with SessionLocal() as write_db:
                 record = AnswerRecord(
                     interview_id=session_id,
                     question=question_label,
+                    question_number=question_number,
                     mode=mode,
                     model_used=model_used or "groq",
                     source=source,
                     reasoning_text=full_reasoning,
                     answer_text=full_answer,
+                    keywords_json=json.dumps(final_keywords),
                     latency_ms=latency_ms,
                 )
                 write_db.add(record)
@@ -182,11 +227,13 @@ async def stream_answer(
                 saved = AnswerResponse(
                     id=record.id,
                     question=record.question,
+                    question_number=record.question_number,
                     mode=record.mode,
                     model_used=record.model_used,
                     source=record.source,
                     reasoning_text=record.reasoning_text,
                     answer_text=record.answer_text,
+                    keywords=final_keywords,
                     latency_ms=record.latency_ms,
                     created_at=record.created_at,
                 )

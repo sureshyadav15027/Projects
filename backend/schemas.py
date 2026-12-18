@@ -75,13 +75,14 @@ class InterviewUpdateRequest(BaseModel):
 
 
 class DocumentResponse(BaseModel):
-    """Metadata for an uploaded context document."""
+    """Metadata and extracted text for an uploaded context document."""
 
     id: str
     filename: str
     file_type: str
     char_count: int
     preview: str
+    content_text: str = ""
     created_at: datetime
 
 
@@ -90,11 +91,13 @@ class AnswerResponse(BaseModel):
 
     id: str
     question: str
+    question_number: int = 1
     mode: str
     model_used: str
     source: str
     reasoning_text: str
     answer_text: str
+    keywords: list[str] = Field(default_factory=list)
     latency_ms: int
     created_at: datetime
 
@@ -139,4 +142,5 @@ class GenerateAnswerRequest(BaseModel):
     transcript: str = ""
     full_transcript: Optional[str] = None
     question: str = ""
+    question_number: Optional[int] = Field(default=None, ge=1)
     source: Literal["transcript", "question"] = "transcript"

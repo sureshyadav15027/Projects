@@ -1,5 +1,6 @@
 """Groq API client with persistent HTTP keep-alive pooling, fast model selection, streaming chat, and Whisper STT."""
 
+import asyncio
 import json
 import re
 import time
@@ -20,7 +21,6 @@ _MODE_CANDIDATES: dict[str, list[str]] = {
     ],
     "Reasoning": [
         "openai/gpt-oss-120b",
-        "qwen/qwen3.8-27b",
         "qwen/qwen3-32b",
         "deepseek-r1-distill-llama-70b",
         "llama-3.3-70b-versatile",
@@ -170,15 +170,84 @@ class GroqClient:
         mode: str,
         messages: list[dict[str, str]],
     ) -> AsyncIterator[StreamEvent]:
+<<<<<<< HEAD
         """Stream answer tokens from Groq with minimal first-token latency."""
+=======
+        """Stream answer tokens from OpenAI (for Ultrafast if configured) or Groq, falling back automatically."""
+>>>>>>> 8b45980e73cbdde060ee8723caa4ad09ead175d9
         settings = get_settings()
+        temperature = 0.2 if mode == "Ultrafast" else 0.25
+        max_tokens = 600 if mode == "Ultrafast" else (1400 if mode == "Reasoning" else 1600)
+
+        if mode == "Ultrafast" and (settings.openai_api_key or "").strip():
+            openai_url = f"{settings.openai_base_url.rstrip('/')}/chat/completions"
+            openai_model = (settings.openai_ultrafast_model or "gpt-4o-mini").strip()
+            openai_payload = {
+                "model": openai_model,
+                "messages": messages,
+                "temperature": temperature,
+                "top_p": 0.9,
+                "max_tokens": max_tokens,
+                "stream": True,
+            }
+            try:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=15.0)) as client:
+                    stream_start = time.perf_counter()
+                    ttft_ms: float | None = None
+                    async with client.stream(
+                        "POST",
+                        openai_url,
+                        headers={
+                            "Authorization": f"Bearer {settings.openai_api_key.strip()}",
+                            "Content-Type": "application/json",
+                        },
+                        json=openai_payload,
+                    ) as resp:
+                        if resp.status_code == 200:
+                            yield StreamEvent("meta", {"model": openai_model, "mode": mode})
+                            async for raw_line in resp.aiter_lines():
+                                line = raw_line.strip()
+                                if not line or not line.startswith("data:"):
+                                    continue
+                                data_str = line[5:].strip()
+                                if data_str == "[DONE]":
+                                    break
+                                try:
+                                    chunk = json.loads(data_str)
+                                except json.JSONDecodeError:
+                                    continue
+                                choices = chunk.get("choices") or []
+                                if not choices:
+                                    continue
+                                content_piece = (choices[0].get("delta") or {}).get("content")
+                                if content_piece:
+                                    if ttft_ms is None:
+                                        ttft_ms = round((time.perf_counter() - stream_start) * 1000, 1)
+                                    yield StreamEvent("delta", {"text": content_piece})
+                            latency_ms = round((time.perf_counter() - stream_start) * 1000, 1)
+                            yield StreamEvent(
+                                "metrics",
+                                {
+                                    "model": openai_model,
+                                    "mode": mode,
+                                    "ttft_ms": ttft_ms if ttft_ms is not None else latency_ms,
+                                    "latency_ms": latency_ms,
+                                },
+                            )
+                            return
+            except httpx.HTTPError:
+                pass
+
         candidates = await self.resolve_models_for_mode(mode)
         url = f"{settings.groq_base_url.rstrip('/')}/chat/completions"
         client = self._get_client()
 
+<<<<<<< HEAD
         temperature = 0.25 if mode == "Ultrafast" else (0.35 if mode == "Reasoning" else 0.3)
         max_tokens = 900 if mode == "Ultrafast" else 1800
 
+=======
+>>>>>>> 8b45980e73cbdde060ee8723caa4ad09ead175d9
         last_error = "No compatible Groq model succeeded."
         for model_id in candidates:
             payload: dict = {
@@ -206,9 +275,11 @@ class GroqClient:
                     "model": model_id,
                     "messages": messages,
                     "temperature": temperature,
+                    "top_p": 0.9,
                     "max_tokens": max_tokens,
                     "stream": True,
                 }
+<<<<<<< HEAD
                 if use_browser_tool and "reasoning_effort" in payload:
                     no_tools = dict(payload)
                     no_tools.pop("tools", None)
@@ -245,6 +316,51 @@ class GroqClient:
                             try:
                                 chunk = json.loads(data_str)
                             except json.JSONDecodeError:
+=======
+                if "gpt-oss" in model_id:
+                    payload["reasoning_effort"] = (
+                        "low" if mode == "Ultrafast" else ("high" if mode == "Reasoning" else "medium")
+                    )
+                if any(tag in model_id for tag in ("gpt-oss", "qwen", "deepseek-r1")):
+                    payload["reasoning_format"] = "parsed"
+
+                use_browser_tool = mode == "Research" and "gpt-oss" in model_id
+                if use_browser_tool:
+                    payload["tools"] = [{"type": "browser_search"}]
+
+                attempt_payloads = [payload]
+                if use_browser_tool or "reasoning_effort" in payload:
+                    fallback_payload = dict(payload)
+                    fallback_payload.pop("tools", None)
+                    if mode != "Ultrafast":
+                        fallback_payload.pop("reasoning_effort", None)
+                    attempt_payloads.append(fallback_payload)
+                    if "reasoning_effort" in fallback_payload or "reasoning_format" in fallback_payload:
+                        bare_payload = dict(fallback_payload)
+                        bare_payload.pop("reasoning_effort", None)
+                        bare_payload.pop("reasoning_format", None)
+                        attempt_payloads.append(bare_payload)
+
+                succeeded = False
+                for body in attempt_payloads:
+                    try:
+                        stream_start = time.perf_counter()
+                        ttft_ms: float | None = None
+                        async with client.stream(
+                            "POST",
+                            url,
+                            headers={**self._headers(), "Content-Type": "application/json"},
+                            json=body,
+                        ) as resp:
+                            if resp.status_code != 200:
+                                err_bytes = await resp.aread()
+                                err_text = err_bytes.decode("utf-8", errors="replace")
+                                last_error = f"Groq HTTP {resp.status_code} ({model_id}): {err_text[:280]}"
+                                if resp.status_code in (401, 403):
+                                    raise GroqServiceError("Invalid Groq API key or unauthorized request.")
+                                if resp.status_code in (429, 500, 502, 503, 504):
+                                    await asyncio.sleep(0.4)
+>>>>>>> 8b45980e73cbdde060ee8723caa4ad09ead175d9
                                 continue
 
                             choices = chunk.get("choices") or []
@@ -267,17 +383,67 @@ class GroqClient:
                                 if emit_answer:
                                     yield StreamEvent("delta", {"text": emit_answer})
 
+<<<<<<< HEAD
                         if pending_buf:
                             if in_think_tag:
                                 if mode != "Ultrafast":
+=======
+                                reasoning_piece = delta.get("reasoning") or delta.get("reasoning_content")
+                                if reasoning_piece:
+                                    if ttft_ms is None:
+                                        ttft_ms = round((time.perf_counter() - stream_start) * 1000, 1)
+                                    yield StreamEvent("reasoning", {"text": reasoning_piece})
+
+                                content_piece = delta.get("content")
+                                if content_piece:
+                                    pending_buf += content_piece
+                                    emit_reasoning, emit_answer, in_think_tag, pending_buf = _split_think_stream(
+                                        pending_buf, in_think_tag
+                                    )
+                                    if emit_reasoning:
+                                        if ttft_ms is None:
+                                            ttft_ms = round((time.perf_counter() - stream_start) * 1000, 1)
+                                        yield StreamEvent("reasoning", {"text": emit_reasoning})
+                                    if emit_answer:
+                                        if ttft_ms is None:
+                                            ttft_ms = round((time.perf_counter() - stream_start) * 1000, 1)
+                                        yield StreamEvent("delta", {"text": emit_answer})
+
+                            if pending_buf:
+                                if ttft_ms is None:
+                                    ttft_ms = round((time.perf_counter() - stream_start) * 1000, 1)
+                                if in_think_tag:
+>>>>>>> 8b45980e73cbdde060ee8723caa4ad09ead175d9
                                     yield StreamEvent("reasoning", {"text": pending_buf})
                             else:
                                 yield StreamEvent("delta", {"text": pending_buf})
 
+<<<<<<< HEAD
                         return
                 except httpx.HTTPError as exc:
                     last_error = f"Network error reaching Groq ({model_id}): {exc}"
                     continue
+=======
+                            latency_ms = round((time.perf_counter() - stream_start) * 1000, 1)
+                            yield StreamEvent(
+                                "metrics",
+                                {
+                                    "model": model_id,
+                                    "mode": mode,
+                                    "ttft_ms": ttft_ms if ttft_ms is not None else latency_ms,
+                                    "latency_ms": latency_ms,
+                                },
+                            )
+
+                            succeeded = True
+                            break
+                    except httpx.HTTPError as exc:
+                        last_error = f"Network error reaching Groq ({model_id}): {exc}"
+                        continue
+
+                if succeeded:
+                    return
+>>>>>>> 8b45980e73cbdde060ee8723caa4ad09ead175d9
 
         raise GroqServiceError(last_error)
 
@@ -316,6 +482,7 @@ class GroqClient:
                 last_err = f"Network error calling Whisper: {exc}"
                 continue
 
+<<<<<<< HEAD
             if resp.status_code == 200:
                 text = (resp.json().get("text") or "").strip()
                 if not text or text.lower() in _HALLUCINATIONS:
@@ -323,6 +490,15 @@ class GroqClient:
                 if re.fullmatch(r"(thank you[.,!\s]*)+", text.lower()):
                     return ""
                 return text
+=======
+                if resp.status_code == 200:
+                    text = (resp.json().get("text") or "").strip()
+                    if not text or text.lower() in _HALLUCINATIONS:
+                        return ""
+                    if re.fullmatch(r"(thank you[.,!\s]*)+", text.lower()):
+                        return ""
+                    return text
+>>>>>>> 8b45980e73cbdde060ee8723caa4ad09ead175d9
 
             last_err = f"Groq STT HTTP {resp.status_code} ({model_id}): {resp.text[:240]}"
             if resp.status_code in (401, 403):

@@ -1,5 +1,7 @@
 """Interview session management, context upload, history, and export endpoints."""
 
+import json
+
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import desc, or_, select
@@ -44,19 +46,34 @@ def _doc_to_schema(doc: ContextDocument) -> DocumentResponse:
         file_type=doc.file_type,
         char_count=doc.char_count,
         preview=preview,
+        content_text=doc.content_text,
         created_at=doc.created_at,
     )
+
+
+def _parse_keywords(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+        if isinstance(data, list):
+            return [str(x) for x in data if x]
+    except json.JSONDecodeError:
+        pass
+    return []
 
 
 def _answer_to_schema(ans: AnswerRecord) -> AnswerResponse:
     return AnswerResponse(
         id=ans.id,
         question=ans.question,
+        question_number=getattr(ans, "question_number", 1) or 1,
         mode=ans.mode,
         model_used=ans.model_used,
         source=ans.source,
         reasoning_text=ans.reasoning_text,
         answer_text=ans.answer_text,
+        keywords=_parse_keywords(getattr(ans, "keywords_json", "[]")),
         latency_ms=ans.latency_ms,
         created_at=ans.created_at,
     )

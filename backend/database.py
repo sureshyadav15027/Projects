@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Generator
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from backend.config import BASE_DIR, get_settings
@@ -31,10 +31,24 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, futu
 
 
 def init_db() -> None:
-    """Create all database tables if they do not exist."""
+    """Create all database tables if they do not exist and apply lightweight column migrations."""
     from backend import models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+    _apply_sqlite_migrations()
+
+
+def _apply_sqlite_migrations() -> None:
+    """Add new columns to existing SQLite tables safely without losing saved sessions."""
+    if not str(engine.url).startswith("sqlite"):
+        return
+    with engine.begin() as conn:
+        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(answer_records)")).fetchall()}
+        if cols:
+            if "question_number" not in cols:
+                conn.execute(text("ALTER TABLE answer_records ADD COLUMN question_number INTEGER NOT NULL DEFAULT 1"))
+            if "keywords_json" not in cols:
+                conn.execute(text("ALTER TABLE answer_records ADD COLUMN keywords_json TEXT NOT NULL DEFAULT '[]'"))
 
 
 def get_db() -> Generator[Session, None, None]:

@@ -35,6 +35,11 @@ class Settings(BaseSettings):
     groq_research_model: str = "auto"
     groq_whisper_model: str = "whisper-large-v3-turbo"
 
+    # OpenAI API (optional, used for Ultrafast when configured)
+    openai_api_key: str = ""
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_ultrafast_model: str = "gpt-4o-mini"
+
     # Storage
     database_url: str = f"sqlite:///{(BASE_DIR / 'data' / 'interview_copilot.db').as_posix()}"
     max_upload_mb: int = 10
